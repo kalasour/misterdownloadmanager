@@ -320,7 +320,7 @@ impl Properties {
             editable,
             false,
         );
-        
+
         // Source page: the tab's page URL when the video is in an embedded iframe player.
         // Only shown for videos downloaded from embeds (hidden when empty).
         let mut login_y = 336.0;
@@ -337,7 +337,7 @@ impl Properties {
             fit(ui, 11.0, 362.0, source);
             login_y = 383.0;
         }
-        
+
         // i18n: noun: label before the user name
         winui::text_right(
             &p,

@@ -1218,11 +1218,14 @@ pub(crate) fn page_title<'a>(
     v: &Video,
     page: &str,
 ) -> Option<&'a str> {
-    context
-        .video_title
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty() && mdm_tools::resolve::named_after_address(&v.title, page))
+    context.video_title.as_deref().map(str::trim).filter(|t| {
+        // A video in an embedded player (the tab's page came with it): yt-dlp only sees the
+        // player's frame, whose title ("embed", the player's name) says nothing; the tab's
+        // title does.
+        !t.is_empty()
+            && (context.source_page.is_some()
+                || mdm_tools::resolve::named_after_address(&v.title, page))
+    })
 }
 
 /// The file name a choice of type `c` gets for a video titled `title`: made safe, with the

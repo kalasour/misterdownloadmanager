@@ -768,6 +768,7 @@ impl Item {
             added: Some(now_stamp()),
             own_limit: None,
             video: None,
+            source_page: None,
             torrent: None,
             gallery: None,
             log: Vec::new(),

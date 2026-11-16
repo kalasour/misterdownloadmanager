@@ -413,6 +413,8 @@ pub fn context_of(ask: &mdm_ipc::VideoLookup, cmd: &mdm_ipc::Command) -> mdm_ipc
         cookie_jar: cmd.cookie_jar.clone(),
         user_agent: cmd.user_agent.clone(),
         private: cmd.private,
+        // The tab's page when the video plays in an embedded iframe, for Properties.
+        source_page: ask.source_page.clone().or_else(|| cmd.source_page.clone()),
         ..Default::default()
     }
 }
@@ -628,6 +630,7 @@ mod tests {
             address: address.into(),
             title: title.map(str::to_owned),
             store_id: store.map(str::to_owned),
+            source_page: None,
         }
     }
 
@@ -1365,7 +1368,7 @@ mod tests {
         let mut l = Lookups::default();
         let now = Instant::now();
         let folder = PathBuf::from("downloads").join("Video");
-        
+
         // Simulate quality menu lookup from an embed with source_page.
         let ask = VideoLookup {
             address: "https://player.example/embed/abc".into(),
@@ -1380,26 +1383,24 @@ mod tests {
             cookies: Some("a=1".into()),
             ..Default::default()
         };
-        
-        let job = l
-            .begin(&ask, &cmd, false, now)
-            .unwrap();
+
+        let job = l.begin(&ask, &cmd, false, now).unwrap();
         answered(&job, STREAM);
         let p = l.pick(&pick(&job.token, 0, None), false, now).unwrap();
         drop(job);
-        
+
         let add = video_add(p, &folder, None, true, &Subs::default()).unwrap();
-        
+
         // The download's context includes source_page from the top-level Command.
         assert_eq!(
             add.context.source_page.as_deref(),
             Some("https://site.example/watch/123"),
             "source_page flows through for Properties"
         );
-        
+
         // Named after the tab title (not iframe's "Embed").
         assert_eq!(add.dest, folder.join("Tab Title from Site Page.mp4"));
-        
+
         // Referer stays the embed/player page.
         assert_eq!(
             add.context.referer.as_deref(),

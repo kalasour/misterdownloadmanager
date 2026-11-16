@@ -4385,6 +4385,8 @@ impl App {
                         .is_some_and(|s| s.to_string_lossy().to_lowercase() == stem.to_lowercase())
             })
         });
+        // The tab's page URL when the video is in an embedded iframe player.
+        let source_page = add.context.source_page.clone();
         let id = self.push_item(
             add.page,
             dest,
@@ -4401,8 +4403,7 @@ impl App {
                 selector: add.selector,
                 subs: add.subs,
             });
-            // The tab's page URL when the video is in an embedded iframe player.
-            item.source_page = add.context.source_page.clone();
+            item.source_page = source_page;
             // The quality menu's look-up goes with this new download only, started now and while
             // fresh: one queued for later, or added on a duplicate question answered late,
             // starts with a look-up of its own (the links will have expired).
