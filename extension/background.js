@@ -975,6 +975,9 @@ async function mediaDownload(tabId, url) {
       src: it.url,
       title: String(tab.title || "").slice(0, 300),
       referrer: tab.url && tab.url !== page ? tab.url : "",
+      // An embedded player's stream (its frame's page isn't the tab's): the tab's page goes as
+      // the source page (Properties), and its title names the file over the player's.
+      ...(tab.url && /^https?:/i.test(tab.url) && tab.url !== page ? { sourcePage: tab.url } : {}),
       ...(await videoCookies(it.url, ctx)),
       ...(ctx.incognito ? { private: true } : {}),
     });
@@ -1803,7 +1806,20 @@ ext.contextMenus.onClicked.addListener(async (info, tab) => {
     // window, which reads streams (a manifest downloaded as a file is only a short list).
     // The manifest's own cookies (its server may not be the page's), as the media list sends.
     if (url && MANIFEST.test(url)) {
-      const reply = await native({ video: true, explicit: true, url: info.pageUrl, src: url, title, ...(await videoCookies(url, { incognito, storeId })), private: incognito });
+      // A manifest's link in an embedded player's frame: fetched as from that frame's page, the
+      // tab's page its source page (as a player's stream from the menu below).
+      const page = info.frameUrl && /^https?:/i.test(info.frameUrl) ? info.frameUrl : info.pageUrl;
+      const inFrame = info.pageUrl && /^https?:/i.test(info.pageUrl) && info.pageUrl !== page;
+      const reply = await native({
+        video: true,
+        explicit: true,
+        url: page,
+        src: url,
+        title,
+        ...(inFrame ? { referrer: info.pageUrl, sourcePage: info.pageUrl } : {}),
+        ...(await videoCookies(url, { incognito, storeId })),
+        private: incognito,
+      });
       if (!reply.ok && reply.why !== "options") explain(reply.why);
       return;
     }

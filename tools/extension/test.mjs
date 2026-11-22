@@ -713,6 +713,19 @@ const ok = (what) => {
   await settle();
   const linked = natives(calls).filter((x) => x.video)[1];
   assert.deepEqual([linked.src, linked.title], ["https://cdn.test/s/other.m3u8", "A post with a film"], "a manifest's link: named after its tab");
+  assert.deepEqual([linked.url, linked.sourcePage], ["https://blog.test/post", undefined], "the tab's own link: its page, no source page apart");
+  // A manifest's link inside an embedded player's frame: the frame's page, the tab's as source page.
+  await listeners.menu(
+    { menuItemId: "mdm-link", linkUrl: "https://cdn.test/s/framed.m3u8", frameId: 2, frameUrl: "https://player.test/embed", pageUrl: "https://blog.test/post" },
+    { id: 7, incognito: false, title: "A post with a film" },
+  );
+  await settle();
+  const framedLink = natives(calls).filter((x) => x.video).pop();
+  assert.deepEqual(
+    [framedLink.url, framedLink.src, framedLink.referrer, framedLink.sourcePage, framedLink.title],
+    ["https://player.test/embed", "https://cdn.test/s/framed.m3u8", "https://blog.test/post", "https://blog.test/post", "A post with a film"],
+    "a framed manifest's link: the frame's page, the tab's as source page and name",
+  );
   assert.ok(calls.some((c) => c[0] === "cookies" && c[1].url === "https://cdn.test/s/other.m3u8"), "the manifest's cookies");
   // Firefox names no address for a player fed by a MediaSource: the same stream goes.
   await listeners.menu({ menuItemId: "mdm-link", mediaType: "video", frameId: 2, frameUrl: "https://player.test/embed", pageUrl: "https://blog.test/post" }, { id: 7, incognito: false });
@@ -806,7 +819,7 @@ const ok = (what) => {
     const framed = { id: "ours", url: "https://player.test/embed/1", frameId: 3, tab: { id: 6, url: "https://blog.test/post", incognito: true } };
     await ask(listeners, { type: "video-lookup", src: "blob:https://player.test/x", title: "" }, framed);
     const p = natives(calls).filter((x) => x.videoLookup).at(-1);
-    assert.deepEqual([p.videoLookup, p.private], [{ page: "https://player.test/embed/1", referrer: "https://blog.test/post" }, true]);
+    assert.deepEqual([p.videoLookup, p.private], [{ page: "https://player.test/embed/1", referrer: "https://blog.test/post", sourcePage: "https://blog.test/post" }, true]);
     assert.deepEqual(calls.filter((c) => c[0] === "cookies").at(-1)[1], { url: "https://player.test/embed/1", storeId: "1" }, "the page's cookies, from the private store");
     assert.ok(!natives(calls).some((x) => x.video), "never the window's message");
   }
@@ -1027,6 +1040,7 @@ const MPD = (protect) => `<?xml version="1.0"?>
   assert.equal(sent.ok, true);
   const v = natives(calls).find((m) => m.video);
   assert.deepEqual([v.explicit, v.src, v.url, v.title, v.cookies, v.referrer], [true, "https://cdn.test/v/master.m3u8", "https://watch.test/v/1", "A film", "sid=1", ""]);
+  assert.equal(v.sourcePage, undefined, "the tab's own stream: no source page apart from its page");
   assert.deepEqual(calls.filter((c) => c[0] === "cookies").pop()[1], { url: "https://cdn.test/v/master.m3u8" });
   assert.deepEqual(v.cookieJar.map((c) => c.domain), [".tube.test"], "each cookie with its domain");
   await popupAsk(listeners, { type: "media-download", tab: 9, url: "https://files.test/movie.mp4" });
@@ -1102,6 +1116,7 @@ const MPD = (protect) => `<?xml version="1.0"?>
   assert.equal((await popupAsk(listeners, { type: "media-download", tab: 9, url: "https://emb.test/e/master.m3u8" })).ok, true);
   const v = natives(calls).find((m) => m.video);
   assert.deepEqual([v.url, v.referrer, v.src], ["https://emb.test/player/1", "https://blog.test/post", "https://emb.test/e/master.m3u8"]);
+  assert.deepEqual([v.sourcePage, v.title], ["https://blog.test/post", "Post"], "the tab's page as the source page, its title the name");
   ok("media list: a frame's stream goes with the frame's page");
 }
 {

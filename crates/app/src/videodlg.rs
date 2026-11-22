@@ -1739,6 +1739,38 @@ mod tests {
         );
     }
 
+    /// A stream from an embedded player (the tab's page came as `source_page`): yt-dlp's title
+    /// is the player frame's ("embed", the player's name), so the tab's title names the file;
+    /// the window's download keeps the source page for Properties.
+    #[test]
+    fn an_embeds_stream_is_named_after_the_tab() {
+        let manifest = "https://cdn.example/hls/abc/master.m3u8";
+        let v = Video {
+            title: "embed".into(),
+            ..mdm_tools::resolve::parse(br#"{"title": "embed", "formats": []}"#).unwrap()
+        };
+        let context = mdm_ipc::Command {
+            video_page: Some(manifest.into()),
+            video_title: Some(" Tab Title ".into()),
+            referer: Some("https://player.example/embed/abc".into()),
+            source_page: Some("https://site.example/watch/1".into()),
+            ..Default::default()
+        };
+        assert_eq!(page_title(&context, &v, manifest), Some("Tab Title"));
+        // Without the source page (an older extension), "embed" isn't the address's name: kept.
+        let old = mdm_ipc::Command {
+            source_page: None,
+            ..context.clone()
+        };
+        assert_eq!(page_title(&old, &v, manifest), None);
+        let d = VideoDialog::for_page(PathBuf::from("."), manifest, context.clone());
+        assert_eq!(
+            d.context().source_page.as_deref(),
+            Some("https://site.example/watch/1"),
+            "the download gets the source page"
+        );
+    }
+
     /// #661: a page's address from the clipboard comes a frame or more after the window opens:
     /// it fills an empty box only, and only with a web address.
     #[test]

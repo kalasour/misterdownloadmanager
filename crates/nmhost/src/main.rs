@@ -1968,6 +1968,52 @@ mod tests {
         assert!(!lookup_line("", "https://x.test/\n", false, "a\nb").contains('\n'));
     }
 
+    /// The toolbar button's media list (or the right-click menu) on a stream an embedded player
+    /// loaded: the Download video window gets the manifest, the frame's page as its Referer, the
+    /// tab's title and the tab's page as the source page (never one off the web).
+    #[test]
+    fn a_sniffed_stream_from_an_embed_keeps_its_source_page() {
+        let rules = mdm_ipc::capture::CaptureRules::default();
+        let m: Message = serde_json::from_str(
+            r#"{"video":true,"explicit":true,"url":"https://player.example/embed/abc",
+                "src":"https://cdn.example/hls/master.m3u8","title":"Tab Title",
+                "referrer":"https://site.example/watch/1","sourcePage":"https://site.example/watch/1"}"#,
+        )
+        .unwrap();
+        let cmd = video_command(&m, &rules, "Chrome").unwrap();
+        assert_eq!(
+            cmd.video_page.as_deref(),
+            Some("https://cdn.example/hls/master.m3u8")
+        );
+        assert_eq!(
+            cmd.referer.as_deref(),
+            Some("https://player.example/embed/abc")
+        );
+        assert_eq!(cmd.video_title.as_deref(), Some("Tab Title"));
+        assert_eq!(
+            cmd.source_page.as_deref(),
+            Some("https://site.example/watch/1")
+        );
+        let odd: Message = serde_json::from_str(
+            r#"{"video":true,"explicit":true,"url":"https://player.example/embed/abc",
+                "sourcePage":"javascript:alert(1)"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            video_command(&odd, &rules, "Chrome").unwrap().source_page,
+            None
+        );
+        // An older extension sends no sourcePage: none, as before.
+        let old: Message = serde_json::from_str(
+            r#"{"video":true,"explicit":true,"url":"https://player.example/embed/abc"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            video_command(&old, &rules, "Chrome").unwrap().source_page,
+            None
+        );
+    }
+
     /// A lookup from an embed with sourcePage: the tab title is used, Referer stays the embed URL,
     /// and source_page is the tab URL (both in VideoLookup and at the top level for the quality
     /// menu's context).
