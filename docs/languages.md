@@ -2,18 +2,18 @@
 
 [← Back to docs index](README.md)
 
-MDM's interface comes in 86 languages: every display language Windows 11 offers, from Afrikaans to Vietnamese, including both Chinese scripts, Spanish for Spain and Mexico, French for France and Canada, Portuguese for Portugal and Brazil, and Serbian in Cyrillic and Latin.
+MDM's interface comes in 87 languages: every display language Windows 11 offers, from Afrikaans to Vietnamese, including both Chinese scripts, Spanish for Spain and Mexico, French for France and Canada, Portuguese for Portugal and Brazil, and Serbian in Cyrillic and Latin.
 
 ## Choosing the language
 
 - **With the setup:** the setup asks for its language first, with Windows' display language selected. MDM starts in the language you choose there.
-- **Without the setup** (a zip copy): on the first start, MDM shows every language with its flag and its own name. Pick yours.
+- **Without the setup** (a zip copy, Linux, macOS): the first start's setup window opens at its **Language** step: every language with its flag and its own name. Click yours and the window switches to it at once.
 
 ![Choosing a language on first start](images/language-picker.webp)
 
 ## Changing it later
 
-Open **View → Language...**. The same window as on the first start opens: every language by its flag, its own name and its English name. Type in **Search** to narrow the list, then double-click a language or select it and click **OK**. The window switches at once; there is nothing to restart.
+Open **View → Language...**. The same list as on the first start opens: every language by its flag, its own name and its English name. Type in **Search** to narrow the list, then double-click a language or select it and click **OK**. The window switches at once; there is nothing to restart.
 
 **Windows' language**, at the top, follows Windows' display language. When Windows uses a language MDM doesn't have, MDM shows English.
 
@@ -27,7 +27,7 @@ In Arabic, Hebrew, Persian, Urdu and Uyghur the whole window is mirrored: the me
 
 **Numbers** (counts, sizes, speeds, percentages and the list's columns) are written the way the interface language writes them, whatever the Windows region: German `10.200` and `1,50 MB`, French `10 200`, Hindi `1,00,000`. When your system's region is in that same language, its own way wins (Swiss German `10’200`, or a separator you set in Windows). In English, MDM writes plain digits, as IDM does (`10200`, `1.50 MB`).
 
-**Dates and times** in the list (**Last Try Date**, **Added**) and the Scheduler follow the system's region by default (on Windows **Settings → Time & language → Language & region → Regional format**; on macOS and Linux, your language's usual way), or your own date order, clock and first day of the week in [Options → Regional](options.md#regional). In English the list keeps IDM's own date text (`Oct 30 21:44:12 2026`), on the system's 12- or 24-hour clock (`Oct 30 9:44:12 PM 2026`).
+**Dates and times** in the list (**Last Try Date**, **Added**) and the Scheduler follow the system's region by default (on Windows **Settings → Time & language → Language & region → Regional format**; on macOS and Linux, your language's usual way), or your own date order, clock and first day of the week in [Options → Regional](options-regional.md#dates-and-times). In English the list keeps IDM's own date text (`Oct 30 21:44:12 2026`), on the system's 12- or 24-hour clock (`Oct 30 9:44:12 PM 2026`).
 
 A translation longer than the English ends in **...** where it doesn't fit; point at it to read it whole.
 
@@ -39,7 +39,9 @@ A text that hasn't been translated yet shows in English. Most translations were 
 
 Native speakers are very welcome to check and improve a language.
 
-Each language has its own catalog in the repository: `i18n/<code>.tsv`, for example `i18n/de.tsv` for German or `i18n/pt-br.tsv` for Portuguese (Brazil). The codes are listed in `i18n/languages.tsv`. Each catalog is a text file with one row per text, in three columns separated by tabs:
+The easiest way is in your browser, on [Weblate](https://hosted.weblate.org/projects/mister-download-manager/): pick your language and go through the texts that aren't approved yet, with the notes on where each one appears. A machine translation shows there as *Translated*, waiting for review; a translation a person checked shows as *Approved*. A text you change comes back to the app by itself. Approving a machine translation without changing it is kept on Weblate but doesn't reach the app's files yet. The rules below hold there too, and Weblate warns when a `{name}` slot or the `&` letter goes missing.
+
+You can also edit the files directly. Each language has its own catalog in the repository: `i18n/<code>.tsv`, for example `i18n/de.tsv` for German or `i18n/pt-br.tsv` for Portuguese (Brazil). The codes are listed in `i18n/languages.tsv`. Each catalog is a text file with one row per text, in three columns separated by tabs:
 
 ```
 context	source	translation
@@ -54,7 +56,7 @@ context	source	translation
 
 To send your changes:
 
-- Open a pull request on [GitHub](https://github.com/anefzaoui/misterdownloadmanager) with the edited catalog, or
+- Open a pull request on [GitHub](https://github.com/anefzaoui/misterdownloadmanager) with the edited catalog (run `python tools/i18n/po.py export` first: it updates Weblate's copy, `i18n/po/<code>.po`), or
 - [open an issue](https://github.com/anefzaoui/misterdownloadmanager/issues) describing what should change, if you'd rather not edit the file.
 
 ## Next steps

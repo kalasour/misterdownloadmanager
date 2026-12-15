@@ -19,9 +19,23 @@
 //! isn't made), speed limits, stop and resume (`download.rs` reads its answers like reqwest's).
 //! It follows redirects itself, as `get` does, so credentials never leave the site.
 //!
+//! A download on it uses as many connections as any other (Options → Connection, the site's
+//! exception), each asking for its part of the file (#668: one connection was slow where the
+//! site takes many). Each request at a time has a connection of its own (`Lease`): over HTTP/2,
+//! which these profiles speak as browsers do, the requests would otherwise share one. The first
+//! part asked for tells whether the site takes ranges on it; one that refuses them (403, its bot
+//! check, 412) or ignores them leaves the download on one connection, as before
+//! (`download::request`).
+//!
+//! A stream's pieces (mdm-tools' `pieces`, #1289) use it through [`Connection`] once a piece was
+//! refused as a program's ([`refuses_programs`]).
+//!
 //! Built with the `browser-connection` feature (on by default; BoringSSL needs CMake, a C
 //! compiler, libclang and, on Windows, NASM to build). Without it, `AVAILABLE` is false and the
 //! bot check's refusal stands.
+
+#[cfg(feature = "browser-connection")]
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use reqwest::StatusCode;
@@ -31,8 +45,14 @@ use url::Url;
 
 use crate::download::{Body, Error, Head, Options};
 
-/// Whether this build has the browser-like connection.
-pub const AVAILABLE: bool = cfg!(feature = "browser-connection");
+/// Whether this build has the browser-like connection. Never in Windows 7's builds
+/// (docs/windows-7.md), which are made without it: BoringSSL takes its random numbers from
+/// Windows 8's `ProcessPrng` and ends the program (abort) where there is none, at the first
+/// connection; this keeps such a build safe even with the feature on.
+pub const AVAILABLE: bool = cfg!(all(
+    feature = "browser-connection",
+    not(target_vendor = "win7")
+));
 
 /// Most HTTP redirects a request follows (as `download::MAX_REDIRECTS`, browsers' 20).
 #[cfg_attr(not(feature = "browser-connection"), allow(dead_code))]
@@ -51,12 +71,62 @@ pub(crate) struct Browser {
     /// redirects may only lead back here.
     #[cfg_attr(not(feature = "browser-connection"), allow(dead_code))]
     stay_here: bool,
+    /// The connections whose answers are coming in, by number ([`Lease`]).
+    #[cfg(feature = "browser-connection")]
+    in_use: Arc<Mutex<Vec<bool>>>,
+    /// The download's cookie jar (#1540, `Options::cookie_jar`): each request's cookies come
+    /// from it, and each answer's go into it, as on MDM's own connection.
+    #[cfg_attr(not(feature = "browser-connection"), allow(dead_code))]
+    jar: Option<std::sync::Arc<crate::cookies::CookieJar>>,
+}
+
+/// One connection of a [`Browser`], taken for one request and its answer: the lowest number no
+/// answer coming in holds, given back when its answer is done with (dropped). Requests at the
+/// same time get connections of their own (wreq's `Group`: its pool keeps each number's apart),
+/// as MDM's own connection does (HTTP/1.1, `download::client`), where HTTP/2 would carry them
+/// all on one; one request after another reuses the same, kept open.
+#[cfg(feature = "browser-connection")]
+struct Lease {
+    in_use: Arc<Mutex<Vec<bool>>>,
+    n: usize,
+}
+
+#[cfg(feature = "browser-connection")]
+impl Lease {
+    fn take(in_use: &Arc<Mutex<Vec<bool>>>) -> Lease {
+        let mut taken = in_use.lock().unwrap_or_else(|e| e.into_inner());
+        let n = match taken.iter().position(|t| !t) {
+            Some(n) => n,
+            None => {
+                taken.push(false);
+                taken.len() - 1
+            }
+        };
+        taken[n] = true;
+        Lease {
+            in_use: in_use.clone(),
+            n,
+        }
+    }
+}
+
+#[cfg(feature = "browser-connection")]
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let mut taken = self.in_use.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = taken.get_mut(self.n) {
+            *t = false;
+        }
+    }
 }
 
 /// An answer's body coming in through the browser-like connection.
 pub(crate) struct Stream {
     #[cfg(feature = "browser-connection")]
     inner: std::pin::Pin<Box<dyn futures::Stream<Item = wreq::Result<Bytes>> + Send>>,
+    /// Its connection, held until the body is done with.
+    #[cfg(feature = "browser-connection")]
+    _lease: Lease,
     len: Option<u64>,
 }
 
@@ -102,6 +172,8 @@ impl Browser {
                 agent,
                 route: opts.route.clone(),
                 stay_here,
+                in_use: Default::default(),
+                jar: opts.cookie_jar.clone(),
             })
         }
         #[cfg(not(feature = "browser-connection"))]
@@ -122,6 +194,18 @@ impl Browser {
         ranged: bool,
         cancel: &CancellationToken,
     ) -> Result<(Head, Body, HeaderMap), Error> {
+        let (head, body, headers) = self.stream(url, headers, ranged, cancel).await?;
+        Ok((head, Body::Browser(body), headers))
+    }
+
+    /// [`Browser::get`], its body as it comes.
+    async fn stream(
+        &self,
+        url: Url,
+        headers: HeaderMap,
+        ranged: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(Head, Stream, HeaderMap), Error> {
         #[cfg(feature = "browser-connection")]
         {
             imp::get(self, url, headers, ranged, cancel).await
@@ -131,6 +215,76 @@ impl Browser {
             let _ = (url, headers, ranged, cancel);
             Err(Error::BotCheck)
         }
+    }
+}
+
+/// A site's refusal of a program's connection (#668): its bot check (Cloudflare's challenge,
+/// Akamai's edge page: `download::is_bot_check`), or 412 Precondition Failed to a request that
+/// carries no precondition (FileHippo's, #630). The browser-like connection may get past it; a
+/// plain 401, 403, 404 or 410 is the address's own refusal (an expired link), not this.
+pub fn refuses_programs(status: StatusCode, headers: &HeaderMap) -> bool {
+    crate::download::is_bot_check(status, headers) || status == StatusCode::PRECONDITION_FAILED
+}
+
+/// The browser-like connection for requests of MDM's other parts (a stream's pieces, #1289):
+/// made for an address with the options and headers its requests go with, as a download's is
+/// (the User-Agent of `headers`, else of the options; the proxy, the DNS and the adapter of the
+/// options). Cloned, it is the same connection: requests at the same time each get a connection
+/// of its own.
+#[derive(Clone)]
+pub struct Connection(std::sync::Arc<Browser>);
+
+impl Connection {
+    /// Refused when this build has none ([`AVAILABLE`]: `Error::BotCheck`), or when the network
+    /// adapter can't hold its connections (#35).
+    pub fn new(opts: &Options, url: &Url, headers: &HeaderMap) -> Result<Connection, Error> {
+        // Its callers decide each request's cookies themselves: no download's jar.
+        let opts = Options {
+            cookie_jar: None,
+            ..opts.clone()
+        };
+        Ok(Connection(std::sync::Arc::new(Browser::new(
+            &opts, url, headers,
+        )?)))
+    }
+
+    /// `GET url` with `headers` (a `Range` among them asks for its bytes as they are), its
+    /// redirects followed with the credentials kept on their site.
+    pub async fn get(
+        &self,
+        url: Url,
+        headers: HeaderMap,
+        cancel: &CancellationToken,
+    ) -> Result<Answer, Error> {
+        let ranged = headers.contains_key(reqwest::header::RANGE);
+        let (head, body, _) = self.0.stream(url, headers, ranged, cancel).await?;
+        Ok(Answer {
+            status: head.status,
+            headers: head.headers,
+            url: head.url,
+            body,
+        })
+    }
+}
+
+/// An answer through a [`Connection`].
+pub struct Answer {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    /// Where it came from, its redirects followed.
+    pub url: Url,
+    body: Stream,
+}
+
+impl Answer {
+    /// The bytes its body will carry, if the server said.
+    pub fn content_length(&self) -> Option<u64> {
+        self.body.len()
+    }
+
+    /// Its body's next bytes; None at the end.
+    pub async fn chunk(&mut self) -> Result<Option<Bytes>, Error> {
+        self.body.chunk().await
     }
 }
 
@@ -191,11 +345,12 @@ mod imp {
     use reqwest::header::{self, HeaderMap, HeaderValue};
     use tokio_util::sync::CancellationToken;
     use url::Url;
+    use wreq::IntoEmulation;
     use wreq_util::{Emulation, Platform, Profile};
 
-    use super::{Browser, MAX_REDIRECTS, Stream, net_error};
+    use super::{Browser, Lease, MAX_REDIRECTS, Stream, net_error};
     use crate::download::{
-        Body, Error, Head, Options, Proxy, add_cookies, cancellable, scoped_headers, set_cookies,
+        Error, Head, Options, Proxy, add_cookies, cancellable, scoped_headers, set_cookies,
     };
     use crate::net::{self, NetError, Route};
 
@@ -227,7 +382,9 @@ mod imp {
                 &opts.dns,
                 &opts.extra_roots,
                 route,
-            ))));
+                Some(opts.connect_timeout),
+            )
+            .kept_to(&opts.family))));
         b = match proxy {
             Some(p) => b.proxy(p),
             None => b.no_proxy(),
@@ -314,7 +471,7 @@ mod imp {
     /// way; and whether it is on this computer (its connections then aren't bound).
     fn proxy_for(opts: &Options, url: &Url) -> Result<(Option<wreq::Proxy>, bool), Error> {
         let (address, login) = match &opts.proxy {
-            Proxy::None => (None, None),
+            Proxy::None | Proxy::Direct => (None, None),
             Proxy::System => (net::system_proxy(url), None),
             Proxy::Manual {
                 url: proxy,
@@ -366,13 +523,103 @@ mod imp {
     /// The profile of the browser `agent` names, at its version (the newest profile up to it;
     /// the oldest when it is older than all), on its system: Edge's, Opera's, Firefox's,
     /// Safari's, else Chrome's (Chrome, Brave, Vivaldi and the other Chromium browsers name
-    /// themselves Chrome; so does nothing else).
-    pub(super) fn emulation_for(agent: &str) -> Emulation {
+    /// themselves Chrome; so does nothing else). A Chrome or Edge newer than its newest profile
+    /// names its own version in `sec-ch-ua` too (`client_hints`), as the User-Agent does
+    /// (#1494): the profile's would name an older browser than the User-Agent.
+    pub(super) fn emulation_for(agent: &str) -> wreq::Emulation {
         let (profile, platform) = choose(agent);
-        Emulation::builder()
+        let mut emulation = Emulation::builder()
             .profile(profile)
             .platform(platform)
             .build()
+            .into_emulation();
+        if let Some(hints) = client_hints(agent, profile)
+            && let Ok(value) = HeaderValue::from_str(&hints)
+        {
+            // In the profile's place among its headers.
+            emulation
+                .headers
+                .insert(header::HeaderName::from_static("sec-ch-ua"), value);
+        }
+        // Chrome and Edge ask for a page (and the file a link leads to) at the highest
+        // priority, weight 256 in their HTTP/2 HEADERS frame, as their `priority: u=0, i` says;
+        // these profiles say 220 (#1494, measured against Chrome and Edge 157).
+        let name = format!("{profile:?}");
+        if (name.starts_with("Chrome") || name.starts_with("Edge"))
+            && let Some(h2) = emulation.http2_options.as_mut()
+        {
+            h2.headers_stream_dependency = Some(wreq::http2::StreamDependency::new(
+                wreq::http2::StreamId::zero(),
+                255,
+                true,
+            ));
+        }
+        emulation
+    }
+
+    /// The `sec-ch-ua` a Chrome or Edge newer than `profile` sends, from `agent`'s major
+    /// version, in Chromium's own way: its brand, "Chromium" and a made-up brand, in an order
+    /// and with a made-up brand's name and version that its version picks (Chrome 157:
+    /// `"Not-A.Brand";v="99", "Google Chrome";v="157", "Chromium";v="157"`). None when
+    /// `profile` is that version or newer (its own is right), or for another browser.
+    pub(super) fn client_hints(agent: &str, profile: Profile) -> Option<String> {
+        let major = |key: &str| -> Option<u32> {
+            let at = agent.find(key)? + key.len();
+            let digits: String = agent[at..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse().ok()
+        };
+        if agent.contains("OPR/") || agent.contains("Firefox/") {
+            return None;
+        }
+        let chromium = major("Chrome/")?;
+        let (brand, version) = match major("Edg/") {
+            Some(v) => ("Microsoft Edge", v),
+            None => ("Google Chrome", chromium),
+        };
+        let name = format!("{profile:?}");
+        let ours: u32 = name
+            .strip_prefix("Chrome")
+            .or_else(|| name.strip_prefix("Edge"))?
+            .parse()
+            .ok()?;
+        if ours >= version {
+            return None;
+        }
+        const CHARS: [&str; 11] = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
+        const VERSIONS: [&str; 3] = ["8", "99", "24"];
+        const ORDERS: [[usize; 3]; 6] = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        let seed = chromium as usize;
+        let made_up = format!(
+            "Not{}A{}Brand",
+            CHARS[seed % CHARS.len()],
+            CHARS[(seed + 1) % CHARS.len()]
+        );
+        let brands = [
+            (made_up, VERSIONS[seed % VERSIONS.len()].to_owned()),
+            ("Chromium".to_owned(), chromium.to_string()),
+            (brand.to_owned(), version.to_string()),
+        ];
+        let mut placed: [&(String, String); 3] = [&brands[0]; 3];
+        for (brand, at) in brands.iter().zip(ORDERS[seed % ORDERS.len()]) {
+            placed[at] = brand;
+        }
+        Some(
+            placed
+                .iter()
+                .map(|(b, v)| format!("\"{b}\";v=\"{v}\""))
+                .collect::<Vec<_>>()
+                .join(", "),
+        )
     }
 
     /// The profile and system `emulation_for` takes for `agent`.
@@ -463,8 +710,11 @@ mod imp {
         headers: HeaderMap,
         range: bool,
         cancel: &CancellationToken,
-    ) -> Result<(Head, Body, HeaderMap), Error> {
+    ) -> Result<(Head, Stream, HeaderMap), Error> {
         let (mut url, mut headers) = (url, headers);
+        // A connection of its own while its answer comes in, its redirects asked on it too.
+        let lease = Lease::take(&b.in_use);
+        let group = wreq::Group::new(lease.n as u64);
         for _ in 0..=MAX_REDIRECTS {
             net::check_url(&b.route, &url)?;
             if b.stay_here && !net::is_this_computer(url.host_str().unwrap_or_default()) {
@@ -473,22 +723,34 @@ mod imp {
                 }
                 .into());
             }
-            let mut req = b
-                .client
-                .get(url.as_str())
-                .headers(headers.clone())
-                .header(header::USER_AGENT, b.agent.clone());
+            // The download's User-Agent in the headers' place, never beside one they carry:
+            // wreq's `header` adds a second (#1494).
+            let mut sent = headers.clone();
+            // The download's cookie jar (#1540): the Cookie these headers carry for `url` is
+            // given to it, and its own header for `url` goes in its place.
+            if let Some(jar) = &b.jar {
+                jar.ready(&url, &mut sent, true);
+            }
+            sent.insert(header::USER_AGENT, b.agent.clone());
             if range {
                 // As browsers ask for a part of a file: its bytes as they are.
-                req = req.header(
+                sent.insert(
                     header::ACCEPT_ENCODING,
                     HeaderValue::from_static("identity"),
                 );
             }
+            let req = b
+                .client
+                .get(url.as_str())
+                .group(group.clone())
+                .headers(sent);
             let resp = cancellable(cancel, async {
                 req.send().await.map_err(|e| net_error(&e))
             })
             .await?;
+            if let Some(jar) = &b.jar {
+                jar.take(resp.headers(), &url);
+            }
             if resp.status().is_redirection()
                 && let Some(next) = resp
                     .headers()
@@ -513,11 +775,13 @@ mod imp {
                 headers: resp.headers().clone(),
                 url: url.clone(),
                 len: resp.content_length(),
+                from: resp.remote_addr(),
             };
-            let body = Body::Browser(Stream {
+            let body = Stream {
                 len: head.len,
                 inner: Box::pin(resp.bytes_stream()),
-            });
+                _lease: lease,
+            };
             return Ok((head, body, headers));
         }
         Err(Error::Net {
@@ -566,5 +830,88 @@ mod tests {
             "{}",
             profile_of(newer)
         );
+    }
+
+    /// #1494: Chrome 158 (Brave, Helium and the other Chromium browsers name themselves Chrome)
+    /// takes the newest Chrome profile there is, and its `sec-ch-ua` names 158, as its
+    /// User-Agent does; a profile of the browser's own version keeps its own.
+    #[test]
+    fn a_newer_chrome_takes_the_newest_profile_and_names_its_version() {
+        use super::imp::{client_hints, emulation_for};
+        let hints = |agent: &str| {
+            emulation_for(agent)
+                .headers
+                .get("sec-ch-ua")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+                .unwrap_or_default()
+        };
+        let chrome = |v: u32| {
+            format!(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v}.0.0.0 Safari/537.36"
+            )
+        };
+        let edge = |v: u32| format!("{} Edg/{v}.0.0.0", chrome(v));
+        let newest = wreq_util::Profile::VARIANTS
+            .iter()
+            .filter_map(|p| format!("{p:?}").strip_prefix("Chrome")?.parse::<u32>().ok())
+            .max()
+            .unwrap();
+        assert!(
+            profile_of(&chrome(158)).contains(&format!("Chrome{newest}")),
+            "{}",
+            profile_of(&chrome(158))
+        );
+        // As Chrome 157 and Edge 157 send it on this computer (headless, their own profile).
+        assert_eq!(
+            hints(&chrome(157)),
+            r#""Not-A.Brand";v="99", "Google Chrome";v="157", "Chromium";v="157""#
+        );
+        assert_eq!(
+            hints(&edge(157)),
+            r#""Not-A.Brand";v="99", "Microsoft Edge";v="157", "Chromium";v="157""#
+        );
+        assert_eq!(
+            hints(&chrome(158)),
+            r#""Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158""#
+        );
+        // The profile's own, for its own version: the same words.
+        let own = emulation_for(&chrome(newest));
+        assert!(client_hints(&chrome(newest), super::imp::choose(&chrome(newest)).0).is_none());
+        assert_eq!(
+            hints(&chrome(newest)),
+            own.headers.get("sec-ch-ua").unwrap().to_str().unwrap()
+        );
+        assert!(
+            hints(&chrome(newest)).contains(&format!("\"Google Chrome\";v=\"{newest}\"")),
+            "{}",
+            hints(&chrome(newest))
+        );
+        // Chrome's highest priority in its HEADERS frame, and its Accept-Encoding (before
+        // Accept-Language, as Chrome sends them).
+        let e = emulation_for(&chrome(158));
+        let dep = e
+            .http2_options
+            .as_ref()
+            .and_then(|h| h.headers_stream_dependency.as_ref())
+            .map(|d| format!("{d:?}"))
+            .unwrap_or_default();
+        assert!(dep.contains("255"), "{dep}");
+        let names: Vec<&str> = e.headers.keys().map(|k| k.as_str()).collect();
+        let at = |n: &str| names.iter().position(|k| *k == n);
+        assert_eq!(
+            e.headers
+                .get("accept-encoding")
+                .and_then(|v| v.to_str().ok()),
+            Some("gzip, deflate, br, zstd"),
+            "{names:?}"
+        );
+        assert!(at("accept-encoding") < at("accept-language"), "{names:?}");
+        // Firefox and Safari send none; Opera's stays its profile's.
+        let firefox =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:152.0) Gecko/20100101 Firefox/152.0";
+        assert!(emulation_for(firefox).headers.get("sec-ch-ua").is_none());
+        let opera = format!("{} OPR/140.0.0.0", chrome(157));
+        assert!(client_hints(&opera, super::imp::choose(&opera).0).is_none());
     }
 }

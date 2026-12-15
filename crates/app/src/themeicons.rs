@@ -32,10 +32,18 @@ pub const NEEDS: &[(&str, &str)] = &[
     ("tb-stop-all", "Toolbar: Stop all"),
     ("tb-delete", "Toolbar: Delete"),
     ("tb-delete-completed", "Toolbar: Delete completed"),
+    (
+        "tb-delete-missing",
+        "Toolbar: Delete the entries whose file is gone",
+    ),
     ("tb-options", "Toolbar: Options"),
     ("tb-scheduler", "Toolbar: Scheduler"),
     ("tb-start-queue", "Toolbar: Start queue"),
     ("tb-stop-queue", "Toolbar: Stop queue"),
+    (
+        "tb-preview",
+        "Toolbar: Preview pane (drawn mirrored in a right-to-left interface)",
+    ),
     ("cat-all", "Categories: All downloads"),
     ("cat-compressed", "Categories: Compressed"),
     ("cat-documents", "Categories: Documents (and General)"),
@@ -79,12 +87,21 @@ pub const NEEDS: &[(&str, &str)] = &[
     ("st-queued", "Status: queued"),
     ("st-error", "Status: failed"),
     ("st-seeding", "Status: seeding"),
+    (
+        "st-checking",
+        "Status: checking, joining, extracting or moving a finished download",
+    ),
     ("ui-minimize", "Title bar: Minimize"),
     ("ui-maximize", "Title bar: Maximize"),
     ("ui-restore", "Title bar: Restore"),
     ("ui-close", "Title bar: Close"),
     ("ui-to-tray", "Title bar: Hide to the notification area"),
 ];
+
+/// Needs added after the built-in sets were drawn, each with the need of theirs that stands in
+/// for it, in the set's own style, where a set lacks it: a download being checked or joined is
+/// still under way. A set (a theme's own) may bring its own.
+const STAND_INS: &[(&str, &str)] = &[("st-checking", "st-downloading")];
 
 /// One icon file of a set: its bytes, whether it is a picture (PNG) rather than a drawing (SVG),
 /// and whether it is drawn in one colour (white, tinted with the theme's text colour).
@@ -297,7 +314,7 @@ macro_rules! builtin_files {
 static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
     let mut sets = HashMap::new();
     // Microsoft's Fluent UI System Icons (MIT, assets/themes/metro/icons/LICENSE), recoloured
-    // white to be tinted; the magnet and the torrent file are MDM's own at their weight, Hide
+    // white to be tinted (st-checking is its "arrow sync circle"); the magnet and the torrent file are MDM's own at their weight, Hide
     // to the notification area MDM's own one-colour picture.
     let metro = builtin_files!("metro";
         16: ["cat-all.svg", "cat-compressed.svg", "cat-documents.svg", "cat-finished.svg",
@@ -307,11 +324,12 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "ft-executable.svg", "ft-font.svg", "ft-generic.svg", "ft-image.svg", "ft-pdf.svg",
             "ft-presentation.svg", "ft-spreadsheet.svg", "ft-text.svg", "ft-torrent.svg",
             "ft-video.svg", "misc-down.svg", "misc-emblem-ok.svg", "misc-remove.svg", "misc-up.svg",
-            "st-complete.svg", "st-downloading.svg", "st-error.svg", "st-paused.svg",
-            "st-queued.svg", "st-seeding.svg", "tb-add-torrent.svg", "tb-add-url.svg",
-            "tb-delete-completed.svg", "tb-delete.svg", "tb-options.svg", "tb-resume.svg",
+            "st-checking.svg", "st-complete.svg", "st-downloading.svg", "st-error.svg",
+            "st-paused.svg", "st-queued.svg", "st-seeding.svg", "tb-add-torrent.svg",
+            "tb-add-url.svg",
+            "tb-delete-completed.svg", "tb-delete-missing.svg", "tb-delete.svg", "tb-options.svg", "tb-resume.svg",
             "tb-scheduler.svg", "tb-start-queue.svg", "tb-stop-all.svg", "tb-stop-queue.svg",
-            "tb-stop.svg", "ui-close.svg", "ui-maximize.svg", "ui-minimize.svg", "ui-restore.svg",
+            "tb-stop.svg", "tb-preview.svg", "ui-close.svg", "ui-maximize.svg", "ui-minimize.svg", "ui-restore.svg",
             "ui-to-tray-symbolic.png"];
         24: ["cat-all.svg", "cat-compressed.svg", "cat-documents.svg", "cat-finished.svg",
             "cat-folder-open.svg", "cat-folder.svg", "cat-music.svg", "cat-programs.svg",
@@ -319,11 +337,11 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "ft-archive.svg", "ft-audio.svg", "ft-code.svg", "ft-document.svg", "ft-executable.svg",
             "ft-font.svg", "ft-generic.svg", "ft-image.svg", "ft-pdf.svg", "ft-presentation.svg",
             "ft-spreadsheet.svg", "ft-text.svg", "ft-torrent.svg", "ft-video.svg", "misc-down.svg",
-            "misc-emblem-ok.svg", "misc-remove.svg", "misc-up.svg", "st-complete.svg",
-            "st-downloading.svg", "st-error.svg", "st-paused.svg", "st-queued.svg",
+            "misc-emblem-ok.svg", "misc-remove.svg", "misc-up.svg", "st-checking.svg",
+            "st-complete.svg", "st-downloading.svg", "st-error.svg", "st-paused.svg", "st-queued.svg",
             "st-seeding.svg", "tb-add-torrent.svg", "tb-add-url.svg", "tb-delete-completed.svg",
-            "tb-delete.svg", "tb-options.svg", "tb-resume.svg", "tb-scheduler.svg",
-            "tb-stop-all.svg", "tb-stop-queue.svg", "tb-stop.svg", "ui-close.svg",
+            "tb-delete-missing.svg", "tb-delete.svg", "tb-options.svg", "tb-resume.svg", "tb-scheduler.svg",
+            "tb-stop-all.svg", "tb-stop-queue.svg", "tb-stop.svg", "tb-preview.svg", "ui-close.svg",
             "ui-maximize.svg", "ui-minimize.svg", "ui-restore.svg", "ui-to-tray-symbolic.png"];
         32: ["ui-to-tray-symbolic.png"];
         48: ["ui-to-tray-symbolic.png"]);
@@ -344,9 +362,9 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "st-complete-symbolic.svg", "st-downloading-symbolic.svg", "st-error-symbolic.svg",
             "st-paused-symbolic.svg", "st-queued-symbolic.svg", "st-seeding-symbolic.svg",
             "tb-add-torrent-symbolic.svg", "tb-add-url-symbolic.svg",
-            "tb-delete-completed-symbolic.svg", "tb-delete-symbolic.svg", "tb-options-symbolic.svg",
+            "tb-delete-completed-symbolic.svg", "tb-delete-missing-symbolic.svg", "tb-delete-symbolic.svg", "tb-options-symbolic.svg",
             "tb-resume-symbolic.svg", "tb-scheduler-symbolic.svg", "tb-start-queue-symbolic.svg",
-            "tb-stop-all-symbolic.svg", "tb-stop-queue-symbolic.svg", "tb-stop-symbolic.svg",
+            "tb-stop-all-symbolic.svg", "tb-stop-queue-symbolic.svg", "tb-stop-symbolic.svg", "tb-preview-symbolic.svg",
             "ui-close-symbolic.svg", "ui-maximize-symbolic.svg", "ui-minimize-symbolic.svg",
             "ui-restore-symbolic.svg", "ui-to-tray-symbolic.png"];
         24: ["cat-all.svg", "cat-compressed.svg", "cat-documents.svg", "cat-finished.svg",
@@ -359,10 +377,10 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "misc-remove-symbolic.svg", "misc-up-symbolic.svg", "st-complete-symbolic.svg",
             "st-downloading-symbolic.svg", "st-error-symbolic.svg", "st-paused-symbolic.svg",
             "st-queued-symbolic.svg", "st-seeding-symbolic.svg", "tb-add-torrent-symbolic.svg",
-            "tb-add-url-symbolic.svg", "tb-delete-completed-symbolic.svg", "tb-delete-symbolic.svg",
+            "tb-add-url-symbolic.svg", "tb-delete-completed-symbolic.svg", "tb-delete-missing-symbolic.svg", "tb-delete-symbolic.svg",
             "tb-options-symbolic.svg", "tb-resume-symbolic.svg", "tb-scheduler-symbolic.svg",
             "tb-start-queue-symbolic.svg", "tb-stop-all-symbolic.svg", "tb-stop-queue-symbolic.svg",
-            "tb-stop-symbolic.svg", "ui-close-symbolic.svg", "ui-maximize-symbolic.svg",
+            "tb-stop-symbolic.svg", "tb-preview-symbolic.svg", "ui-close-symbolic.svg", "ui-maximize-symbolic.svg",
             "ui-minimize-symbolic.svg", "ui-restore-symbolic.svg", "ui-to-tray-symbolic.png"];
         32: ["ft-pdf.png", "ft-torrent.png", "ui-to-tray-symbolic.png"];
         48: ["ft-pdf.png", "ft-torrent.png", "ui-to-tray-symbolic.png"]);
@@ -386,9 +404,9 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "misc-emblem-ok-symbolic.svg", "misc-remove.svg", "misc-up-symbolic.svg",
             "st-complete-symbolic.svg", "st-downloading-symbolic.svg", "st-error-symbolic.svg",
             "st-paused-symbolic.svg", "st-queued-symbolic.svg", "st-seeding-symbolic.svg",
-            "tb-add-url-symbolic.svg", "tb-delete-completed-symbolic.svg", "tb-delete.svg",
+            "tb-add-url-symbolic.svg", "tb-delete-completed-symbolic.svg", "tb-delete-missing-symbolic.svg", "tb-delete.svg",
             "tb-options-symbolic.svg", "tb-resume-symbolic.svg", "tb-scheduler-symbolic.svg",
-            "tb-stop-symbolic.svg", "ui-close-symbolic.svg", "ui-maximize-symbolic.svg",
+            "tb-stop-symbolic.svg", "tb-preview-symbolic.svg", "ui-close-symbolic.svg", "ui-maximize-symbolic.svg",
             "ui-minimize-symbolic.svg", "ui-restore-symbolic.svg", "ui-to-tray-symbolic.png"];
         24: ["cat-all-symbolic.svg", "cat-compressed.svg", "cat-documents.svg",
             "cat-finished-symbolic.svg", "cat-folder-open-symbolic.svg", "cat-folder-symbolic.svg",
@@ -401,9 +419,9 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "misc-up-symbolic.svg", "st-complete-symbolic.svg", "st-downloading-symbolic.svg",
             "st-error-symbolic.svg", "st-paused-symbolic.svg", "st-queued-symbolic.svg",
             "st-seeding-symbolic.svg", "tb-add-torrent-symbolic.svg", "tb-add-url-symbolic.svg",
-            "tb-delete-completed-symbolic.svg", "tb-delete.svg", "tb-options-symbolic.svg",
+            "tb-delete-completed-symbolic.svg", "tb-delete-missing-symbolic.svg", "tb-delete.svg", "tb-options-symbolic.svg",
             "tb-resume-symbolic.svg", "tb-scheduler-symbolic.svg", "tb-start-queue-symbolic.svg",
-            "tb-stop-all-symbolic.svg", "tb-stop-queue-symbolic.svg", "tb-stop-symbolic.svg",
+            "tb-stop-all-symbolic.svg", "tb-stop-queue-symbolic.svg", "tb-stop-symbolic.svg", "tb-preview-symbolic.svg",
             "ui-close-symbolic.svg", "ui-maximize-symbolic.svg", "ui-minimize-symbolic.svg",
             "ui-restore-symbolic.svg", "ui-to-tray-symbolic.png"];
         32: ["ft-pdf.png", "ui-to-tray-symbolic.png"];
@@ -425,9 +443,9 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "ft-video.png", "misc-down.png", "misc-emblem-ok.png", "misc-remove.png", "misc-up.png",
             "st-complete.png", "st-downloading.png", "st-error.png", "st-paused.png",
             "st-queued.png", "st-seeding.png", "tb-add-torrent.png", "tb-add-url.png",
-            "tb-delete-completed.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
+            "tb-delete-completed.png", "tb-delete-missing.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
             "tb-scheduler.png", "tb-start-queue.png", "tb-stop-all.png", "tb-stop-queue.png",
-            "tb-stop.png", "ui-to-tray.png"];
+            "tb-stop.png", "tb-preview.png", "ui-to-tray.png"];
         24: ["cat-all.png", "cat-compressed.png", "cat-documents.png", "cat-finished.png",
             "cat-folder-open.png", "cat-folder.png", "cat-music.png", "cat-programs.png",
             "cat-queues.png", "cat-torrents.png", "cat-unfinished.png", "cat-video.png",
@@ -437,9 +455,9 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "ft-video.png", "misc-down.png", "misc-emblem-ok.png", "misc-remove.png", "misc-up.png",
             "st-complete.png", "st-downloading.png", "st-error.png", "st-paused.png",
             "st-queued.png", "st-seeding.png", "tb-add-torrent.png", "tb-add-url.png",
-            "tb-delete-completed.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
+            "tb-delete-completed.png", "tb-delete-missing.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
             "tb-scheduler.png", "tb-start-queue.png", "tb-stop-all.png", "tb-stop-queue.png",
-            "tb-stop.png", "ui-to-tray.png"];
+            "tb-stop.png", "tb-preview.png", "ui-to-tray.png"];
         32: ["cat-all.png", "cat-compressed.png", "cat-documents.png", "cat-finished.png",
             "cat-folder-open.png", "cat-folder.png", "cat-music.png", "cat-programs.png",
             "cat-queues.png", "cat-torrents.png", "cat-unfinished.png", "cat-video.png",
@@ -449,9 +467,9 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "ft-video.png", "misc-down.png", "misc-emblem-ok.png", "misc-remove.png", "misc-up.png",
             "st-complete.png", "st-downloading.png", "st-error.png", "st-paused.png",
             "st-queued.png", "st-seeding.png", "tb-add-torrent.png", "tb-add-url.png",
-            "tb-delete-completed.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
+            "tb-delete-completed.png", "tb-delete-missing.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
             "tb-scheduler.png", "tb-start-queue.png", "tb-stop-all.png", "tb-stop-queue.png",
-            "tb-stop.png", "ui-to-tray.png"];
+            "tb-stop.png", "tb-preview.png", "ui-to-tray.png"];
         48: ["cat-all.png", "cat-compressed.png", "cat-documents.png", "cat-finished.png",
             "cat-folder-open.png", "cat-folder.png", "cat-music.png", "cat-programs.png",
             "cat-queues.png", "cat-torrents.png", "cat-unfinished.png", "cat-video.png",
@@ -461,9 +479,9 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "ft-video.png", "misc-down.png", "misc-emblem-ok.png", "misc-remove.png", "misc-up.png",
             "st-complete.png", "st-downloading.png", "st-error.png", "st-paused.png",
             "st-queued.png", "st-seeding.png", "tb-add-torrent.png", "tb-add-url.png",
-            "tb-delete-completed.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
+            "tb-delete-completed.png", "tb-delete-missing.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
             "tb-scheduler.png", "tb-start-queue.png", "tb-stop-all.png", "tb-stop-queue.png",
-            "tb-stop.png", "ui-to-tray.png"]);
+            "tb-stop.png", "tb-preview.png", "ui-to-tray.png"]);
     sets.insert("luna".to_owned(), Arc::new(Set::from_files(luna, false)));
     let aero = builtin_files!("aero";
         16: ["cat-all.png", "cat-compressed.png", "cat-documents.png", "cat-finished.png",
@@ -475,9 +493,9 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "ft-video.png", "misc-down.png", "misc-emblem-ok.png", "misc-remove.png", "misc-up.png",
             "st-complete.png", "st-downloading.png", "st-error.png", "st-paused.png",
             "st-queued.png", "st-seeding.png", "tb-add-torrent.png", "tb-add-url.png",
-            "tb-delete-completed.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
+            "tb-delete-completed.png", "tb-delete-missing.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
             "tb-scheduler.png", "tb-start-queue.png", "tb-stop-all.png", "tb-stop-queue.png",
-            "tb-stop.png", "ui-to-tray.png"];
+            "tb-stop.png", "tb-preview.png", "ui-to-tray.png"];
         24: ["cat-all.png", "cat-compressed.png", "cat-documents.png", "cat-finished.png",
             "cat-folder-open.png", "cat-folder.png", "cat-music.png", "cat-programs.png",
             "cat-queues.png", "cat-torrents.png", "cat-unfinished.png", "cat-video.png",
@@ -487,9 +505,9 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "ft-video.png", "misc-down.png", "misc-emblem-ok.png", "misc-remove.png", "misc-up.png",
             "st-complete.png", "st-downloading.png", "st-error.png", "st-paused.png",
             "st-queued.png", "st-seeding.png", "tb-add-torrent.png", "tb-add-url.png",
-            "tb-delete-completed.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
+            "tb-delete-completed.png", "tb-delete-missing.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
             "tb-scheduler.png", "tb-start-queue.png", "tb-stop-all.png", "tb-stop-queue.png",
-            "tb-stop.png", "ui-to-tray.png"];
+            "tb-stop.png", "tb-preview.png", "ui-to-tray.png"];
         32: ["cat-all.png", "cat-compressed.png", "cat-documents.png", "cat-finished.png",
             "cat-folder-open.png", "cat-folder.png", "cat-music.png", "cat-programs.png",
             "cat-queues.png", "cat-torrents.png", "cat-unfinished.png", "cat-video.png",
@@ -499,9 +517,9 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "ft-video.png", "misc-down.png", "misc-emblem-ok.png", "misc-remove.png", "misc-up.png",
             "st-complete.png", "st-downloading.png", "st-error.png", "st-paused.png",
             "st-queued.png", "st-seeding.png", "tb-add-torrent.png", "tb-add-url.png",
-            "tb-delete-completed.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
+            "tb-delete-completed.png", "tb-delete-missing.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
             "tb-scheduler.png", "tb-start-queue.png", "tb-stop-all.png", "tb-stop-queue.png",
-            "tb-stop.png", "ui-to-tray.png"];
+            "tb-stop.png", "tb-preview.png", "ui-to-tray.png"];
         48: ["cat-all.png", "cat-compressed.png", "cat-documents.png", "cat-finished.png",
             "cat-folder-open.png", "cat-folder.png", "cat-music.png", "cat-programs.png",
             "cat-queues.png", "cat-torrents.png", "cat-unfinished.png", "cat-video.png",
@@ -511,9 +529,9 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "ft-video.png", "misc-down.png", "misc-emblem-ok.png", "misc-remove.png", "misc-up.png",
             "st-complete.png", "st-downloading.png", "st-error.png", "st-paused.png",
             "st-queued.png", "st-seeding.png", "tb-add-torrent.png", "tb-add-url.png",
-            "tb-delete-completed.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
+            "tb-delete-completed.png", "tb-delete-missing.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
             "tb-scheduler.png", "tb-start-queue.png", "tb-stop-all.png", "tb-stop-queue.png",
-            "tb-stop.png", "ui-to-tray.png"]);
+            "tb-stop.png", "tb-preview.png", "ui-to-tray.png"]);
     sets.insert("aero".to_owned(), Arc::new(Set::from_files(aero, false)));
     let aqua = builtin_files!("aqua";
         16: ["cat-all.png", "cat-compressed.png", "cat-documents.png", "cat-finished.png",
@@ -525,9 +543,9 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "ft-video.png", "misc-down.png", "misc-emblem-ok.png", "misc-remove.png", "misc-up.png",
             "st-complete.png", "st-downloading.png", "st-error.png", "st-paused.png",
             "st-queued.png", "st-seeding.png", "tb-add-torrent.png", "tb-add-url.png",
-            "tb-delete-completed.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
+            "tb-delete-completed.png", "tb-delete-missing.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
             "tb-scheduler.png", "tb-start-queue.png", "tb-stop-all.png", "tb-stop-queue.png",
-            "tb-stop.png", "ui-to-tray.png"];
+            "tb-stop.png", "tb-preview.png", "ui-to-tray.png"];
         24: ["cat-all.png", "cat-compressed.png", "cat-documents.png", "cat-finished.png",
             "cat-folder-open.png", "cat-folder.png", "cat-music.png", "cat-programs.png",
             "cat-queues.png", "cat-torrents.png", "cat-unfinished.png", "cat-video.png",
@@ -537,9 +555,9 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "ft-video.png", "misc-down.png", "misc-emblem-ok.png", "misc-remove.png", "misc-up.png",
             "st-complete.png", "st-downloading.png", "st-error.png", "st-paused.png",
             "st-queued.png", "st-seeding.png", "tb-add-torrent.png", "tb-add-url.png",
-            "tb-delete-completed.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
+            "tb-delete-completed.png", "tb-delete-missing.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
             "tb-scheduler.png", "tb-start-queue.png", "tb-stop-all.png", "tb-stop-queue.png",
-            "tb-stop.png", "ui-to-tray.png"];
+            "tb-stop.png", "tb-preview.png", "ui-to-tray.png"];
         32: ["cat-all.png", "cat-compressed.png", "cat-documents.png", "cat-finished.png",
             "cat-folder-open.png", "cat-folder.png", "cat-music.png", "cat-programs.png",
             "cat-queues.png", "cat-torrents.png", "cat-unfinished.png", "cat-video.png",
@@ -549,9 +567,9 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "ft-video.png", "misc-down.png", "misc-emblem-ok.png", "misc-remove.png", "misc-up.png",
             "st-complete.png", "st-downloading.png", "st-error.png", "st-paused.png",
             "st-queued.png", "st-seeding.png", "tb-add-torrent.png", "tb-add-url.png",
-            "tb-delete-completed.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
+            "tb-delete-completed.png", "tb-delete-missing.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
             "tb-scheduler.png", "tb-start-queue.png", "tb-stop-all.png", "tb-stop-queue.png",
-            "tb-stop.png", "ui-to-tray.png"];
+            "tb-stop.png", "tb-preview.png", "ui-to-tray.png"];
         48: ["cat-all.png", "cat-compressed.png", "cat-documents.png", "cat-finished.png",
             "cat-folder-open.png", "cat-folder.png", "cat-music.png", "cat-programs.png",
             "cat-queues.png", "cat-torrents.png", "cat-unfinished.png", "cat-video.png",
@@ -561,9 +579,9 @@ static SETS: LazyLock<Mutex<HashMap<String, Arc<Set>>>> = LazyLock::new(|| {
             "ft-video.png", "misc-down.png", "misc-emblem-ok.png", "misc-remove.png", "misc-up.png",
             "st-complete.png", "st-downloading.png", "st-error.png", "st-paused.png",
             "st-queued.png", "st-seeding.png", "tb-add-torrent.png", "tb-add-url.png",
-            "tb-delete-completed.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
+            "tb-delete-completed.png", "tb-delete-missing.png", "tb-delete.png", "tb-options.png", "tb-resume.png",
             "tb-scheduler.png", "tb-start-queue.png", "tb-stop-all.png", "tb-stop-queue.png",
-            "tb-stop.png", "ui-to-tray.png"]);
+            "tb-stop.png", "tb-preview.png", "ui-to-tray.png"]);
     sets.insert("aqua".to_owned(), Arc::new(Set::from_files(aqua, false)));
     Mutex::new(sets)
 });
@@ -646,7 +664,10 @@ pub fn source(
             .entry((name.clone(), need.to_owned(), px.round() as u32, [r, g, b]))
             .or_insert_with(|| {
                 let set = set(&name)?;
-                let (size, file) = set.file(need, px)?;
+                let (size, file) = set.file(need, px).or_else(|| {
+                    let (_, stand_in) = STAND_INS.iter().find(|(n, _)| *n == need)?;
+                    set.file(stand_in, px)
+                })?;
                 let ext = if file.png { "png" } else { "svg" };
                 let (ink_name, bytes) = if file.mono && file.png {
                     // White, tinted with the ink when drawn.
@@ -696,8 +717,21 @@ pub fn paint(
     rc: egui::Rect,
     enabled: bool,
 ) -> bool {
+    paint_inked(ui, painter, need, rc, ink(enabled), enabled)
+}
+
+/// [`paint`] with a one-colour icon in `ink` (a selected row's text colour, where the theme's
+/// text colour wouldn't read on the selection).
+pub fn paint_inked(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    need: &str,
+    rc: egui::Rect,
+    ink: Color32,
+    enabled: bool,
+) -> bool {
     let px = rc.width() * ui.ctx().pixels_per_point();
-    let Some((src, tint)) = source(need, px, ink(enabled), enabled) else {
+    let Some((src, tint)) = source(need, px, ink, enabled) else {
         return false;
     };
     let img = egui::Image::new(src);
@@ -771,6 +805,28 @@ mod tests {
         }
     }
 
+    /// A need a built-in set may lack: another of its own stands in ([`STAND_INS`]).
+    fn stood_in(need: &str) -> bool {
+        STAND_INS.iter().any(|(n, _)| *n == need)
+    }
+
+    /// Every built-in set draws a need added after it, in its own style: its own icon where it
+    /// has one (Metro's), else the one standing in for it.
+    #[test]
+    fn a_need_added_later_is_drawn_by_every_built_in_set() {
+        for (need, stand_in) in STAND_INS {
+            assert!(NEEDS.iter().any(|(n, _)| n == need), "{need}");
+            for name in ["metro", "adwaita", "breeze", "luna", "aero", "aqua"] {
+                let set = set(name).unwrap();
+                assert!(
+                    set.has(need) || set.has(stand_in),
+                    "{name}: neither {need} nor {stand_in}"
+                );
+            }
+        }
+        assert!(set("metro").unwrap().has("st-checking"));
+    }
+
     /// A one-colour picture as the set holds it: its greys white, so the ink tints them.
     fn assert_white(png: &[u8], need: &str) {
         let img = image::load_from_memory(png).unwrap().to_rgba8();
@@ -809,7 +865,7 @@ mod tests {
     fn era_sets_have_every_picture_but_the_title_bars_glyphs() {
         for name in ["luna", "aero", "aqua"] {
             let set = set(name).unwrap();
-            for (need, _) in NEEDS {
+            for (need, _) in NEEDS.iter().filter(|(n, _)| !stood_in(n)) {
                 let bar = matches!(
                     *need,
                     "ui-minimize" | "ui-maximize" | "ui-restore" | "ui-close"
@@ -906,7 +962,7 @@ mod tests {
     #[test]
     fn adwaita_mixes_pictures_and_symbolic_icons() {
         let adw = set("adwaita").unwrap();
-        for (need, _) in NEEDS {
+        for (need, _) in NEEDS.iter().filter(|(n, _)| !stood_in(n)) {
             for px in [16u32, 24] {
                 let f = adw.files.get(&((*need).to_owned(), px));
                 assert!(f.is_some(), "adwaita lacks {need} at {px}");
@@ -949,7 +1005,7 @@ mod tests {
     #[test]
     fn breeze_has_every_need_and_keeps_its_colours() {
         let set = set("breeze").unwrap();
-        for (need, _) in NEEDS {
+        for (need, _) in NEEDS.iter().filter(|(n, _)| !stood_in(n)) {
             assert!(set.has(need), "breeze lacks {need}");
             for px in [16.0, 32.0] {
                 let (_, f) = set.file(need, px).unwrap();

@@ -9,15 +9,23 @@ Everything can be done from the keyboard, and MDM works with screen readers (suc
 Narrator and NVDA on Windows): its windows, dialogs and menus tell them what each control is
 and its state, and the download list reads each download's name, status and size. The
 **Categories** pane reads as a tree (each category with its count, open or shut, selected or
-not), and the menu bar and every right-click menu as menus whose items can be run from there.
+not), the toolbar as a toolbar of buttons, the strip under the list as a status bar (NVDA reads
+it with **NVDA+End**), and the menu bar and every right-click menu as menus whose items can be
+run from there. **Tab** goes round the toolbar, the **Categories** tree and the download list;
+in each, the screen reader says the button, category or download the keys are on, and follows
+them as the arrows move.
 On Linux, screen readers (Orca) don't read MDM's windows yet; the keyboard works there as
 everywhere.
+
+![Keyboard shortcuts: every key the main window answers, group by group](images/help/keyboard-shortcuts-window.webp)
+*Help → Keyboard shortcuts: the same list, in MDM.*
 
 ## Adding and finding
 
 | Keys | What they do |
 |---|---|
 | **Ctrl+N** | Add a download (**Add URL**) |
+| **Ctrl+B** | Download the links in the clipboard (**Tasks → Add batch download from clipboard**) |
 | **Ctrl+F** | Find a download |
 | **F3** | Find the next match |
 | Type a name | Jump to the download whose name starts with it |
@@ -30,8 +38,8 @@ everywhere.
 | **Alt+Enter** | **Properties** of the selected download |
 | **Ctrl+M** or **F2** | Move or rename the selected download |
 | **Shift+F10** or the **Menu** key | Open the selected download's menu |
-| **Delete** | Delete the selected downloads (asks first) |
-| **Shift+Delete** | Delete the selected downloads and their files (asks first) |
+| **Delete** | Delete the selected downloads from the list (asks first, unless you turned the question off; their files stay unless you tick the box) |
+| **Shift+Delete** | Delete the selected downloads and their files (always asks first) |
 
 ## Selecting
 
@@ -47,10 +55,21 @@ everywhere.
 | **Ctrl+Space** | Select or unselect the download with the dotted outline |
 | **Page Up** / **Page Down** | Move a page up / down |
 | **Home** / **End** | Select the first / last download |
-| **Tab** / **Shift+Tab** | Move between the download list and the Categories tree |
+| **Tab** / **Shift+Tab** | Move between the toolbar, the Categories tree and the download list |
 
 In the **Categories** tree, **Up** / **Down** choose a node, **Left** / **Right** close and open
 a branch, and **Home** / **End** go to the first / last node.
+
+## The toolbar
+
+**Tab** reaches the toolbar from the download list (**Shift+Tab** from the **Categories** tree).
+
+| Keys | What they do |
+|---|---|
+| **Left** / **Right** | The previous / next button (greyed ones too: a screen reader says they are unavailable) |
+| **Home** / **End** | The first / last button |
+| **Enter** or **Space** | Press the button |
+| **Down**, **Alt+Down** or **F4** | Open the button's menu (**Add Torrent**, **Start Queue**, **Stop Queue**) |
 
 ## Menus and windows
 
@@ -63,8 +82,9 @@ a branch, and **Home** / **End** go to the first / last node.
 | **Left** / **Right** | The menu before / after; in a submenu, **Left** closes it |
 | **Enter**, or an item's underlined letter | Run the highlighted item |
 | **Esc** | Close a menu or dialog (an open drop-down list first) |
+| **⌘W** | On a Mac: close the current dialog, or close the main window to the menu bar (follows **Keep running when closing the window** and **Hide the Dock icon when closing the main window**) |
 | **Enter** | In **Download File Info**: **Start Download** |
-| **Tab** | Move between the **Categories** pane and the download list |
+| **Tab** | Move between the toolbar, the **Categories** pane and the download list |
 | **Up** / **Down**, **Left** / **Right** | In the **Categories** pane: the next category; close or open a branch |
 | **Shift+F10** or the **Menu** key | In the **Categories** pane: the selected category's menu (**Properties**, **Add category**, **Delete**) |
 | **Ctrl++** / **Ctrl+−** | Make everything larger / smaller, in every window (**View → Interface size**, 100 % to 200 %) |
@@ -88,12 +108,15 @@ A window larger than the screen at a big interface size scrolls.
 | Type a name | Jump to the item that starts with it, in a list or a drop-down |
 | **Delete** | Remove the selected item of a list (a login, an exception, a queue: asks first) |
 
-In **Add URL**'s address and **Download File Info**'s **Save As**, **Up** / **Down** go through
+In **Add URL**'s address and **Download File Info**'s **Save to**, **Up** / **Down** go through
 the addresses and folders used before.
 
 Right-click any text box for **Undo**, **Cut**, **Copy**, **Paste**, **Delete** and **Select
-all**. A read-only value (an address, a path, a version) copies with **Ctrl+C** or its
-right-click menu.
+all**. A read-only value (an address, a path, a size, an error, a version) selects like normal
+text: click for a caret, drag or **Shift** + the arrows to select part of it, double-click for
+all of it. **Ctrl+C** or its right-click menu (**Copy**, **Select all**) copies what is
+selected, or the whole value when nothing is; a value cut with "..." copies whole. It can't be
+changed.
 
 In the Scheduler's time and date boxes, **Up** / **Down** and the number keys change the selected
 part, and **Left** / **Right** move between parts. In the calendar, the arrows move a day or a

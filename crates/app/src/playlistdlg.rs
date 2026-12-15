@@ -21,7 +21,8 @@ pub const CONFIRM_ABOVE: usize = 500;
 
 /// What Download adds: one video download per chosen entry, all alike.
 pub struct PlaylistAdd {
-    /// Each video's page and title, in the list's order.
+    /// Each video's page and the name it is saved under (its file name template filled, #2653;
+    /// not yet cleaned), in the list's order.
     pub entries: Vec<(url::Url, String)>,
     /// yt-dlp's `-f` for every one of them.
     pub selector: String,
@@ -34,6 +35,13 @@ pub struct PlaylistAdd {
     pub start_now: bool,
     /// What the browser's request for the page carried, for each look-up.
     pub context: mdm_ipc::Command,
+    /// The subtitles saved with every video (#2670; none for the sound alone): a video without
+    /// the language is saved without them.
+    pub subs: mdm_tools::video::Subs,
+    /// The Subtitles choice to remember for the next video or list (settings.video_subs).
+    pub remember: Option<mdm_tools::video::Subs>,
+    /// The file each video is saved in (#2667): MKV only for a video quality with ffmpeg.
+    pub container: mdm_tools::video::Container,
 }
 
 /// One of the qualities offered for a whole list (its videos aren't looked up one by one).
@@ -52,7 +60,7 @@ impl Pick {
 /// The heights offered, as "Up to …p": each video at that height, or the best below it.
 const HEIGHTS: [u32; 6] = [2160, 1440, 1080, 720, 480, 360];
 /// The one chosen at first: Up to 1080p.
-const DEFAULT_PICK: usize = 3;
+const DEFAULT_PICK: usize = 4;
 
 fn picks(merge: bool) -> Vec<Pick> {
     let mut out = vec![Pick {
@@ -61,6 +69,14 @@ fn picks(merge: bool) -> Vec<Pick> {
         selector: if merge { "bv*+ba/b" } else { "b" }.into(),
         ext: "mp4",
     }];
+    // #1439: each video's best H.264 picture with AAC sound, picked as they are (never
+    // converted), as a single video's Most compatible line.
+    out.push(Pick {
+        // i18n: a quality in Download video for a whole playlist: each video's best H.264 video with AAC sound, an MP4 that every video editor, TV and phone plays; keep "(H.264 + AAC)" as it is
+        label: crate::i18n::t("Most compatible (H.264 + AAC)").to_owned(),
+        selector: mdm_tools::resolve::compatible_selector(merge, None),
+        ext: "mp4",
+    });
     for h in HEIGHTS {
         out.push(Pick {
             label: crate::i18n::fmt(
@@ -139,7 +155,16 @@ pub struct PlaylistView {
     sound: bool,
     error: Option<String>,
     confirm: Option<(Confirm, bool)>,
+    /// The file name template each video is named with (#2653): `{title}` at first.
+    template: String,
+    /// The videos go into MKVs (#2667): the window's file type, for a video quality with
+    /// ffmpeg ([`Self::set_container`]); the preview and the rows' icons say `.mkv` then.
+    mkv: bool,
 }
+
+// The phone's rows for a playlist (Download video's page, videophone.rs).
+#[path = "playlistphone.rs"]
+mod phone;
 
 impl PlaylistView {
     pub fn start(
@@ -168,6 +193,8 @@ impl PlaylistView {
             sound: false,
             error: None,
             confirm: None,
+            template: mdm_tools::playlist::TEMPLATE.into(),
+            mkv: false,
         };
         v.list_from(1);
         v
@@ -176,7 +203,7 @@ impl PlaylistView {
     /// A listed playlist without yt-dlp or the network (`/show video-playlist`: the window's
     /// check in every language, its screenshots), its quality the one at position `pick` in the
     /// list (the same in every language; not a number: the default). Without ffmpeg the list
-    /// ends at "Audio only, original" (7).
+    /// ends at "Audio only, original" (8).
     pub fn sample(pick: &str) -> Self {
         let titles = [
             ("Segmented downloads, explained", Some(754.0), false),
@@ -195,6 +222,9 @@ impl PlaylistView {
                 title: (*title).into(),
                 duration: *duration,
                 unavailable: *unavailable,
+                id: Some(format!("v{}", 1001 + i)),
+                channel: Some("Video Lab".into()),
+                date: Some(format!("2026-11-{:02}", 2 + 5 * i)),
             })
             .collect();
         let checked: Vec<bool> = entries.iter().map(|e| !e.unavailable).collect();
@@ -224,7 +254,128 @@ impl PlaylistView {
             sound: picks[pick].sound_only(),
             error: None,
             confirm: None,
+            template: mdm_tools::playlist::TEMPLATE.into(),
+            mkv: false,
         }
+    }
+
+    /// Name the videos with `template` (the last one used, settings.playlist_name_template;
+    /// empty: the title alone).
+    pub fn with_template(mut self, template: &str) -> Self {
+        if !template.trim().is_empty() {
+            self.template = template.to_owned();
+        }
+        self
+    }
+
+    /// The sample with these videos listed instead, all ticked, the list's size unsaid (tests).
+    #[cfg(test)]
+    pub(crate) fn with_entries(mut self, entries: Vec<Entry>) -> Self {
+        self.checked = vec![true; entries.len()];
+        self.chosen = entries.len();
+        self.total = None;
+        self.entries = entries;
+        self
+    }
+
+    /// The file name template as it is now, for the settings.
+    pub fn template(&self) -> &str {
+        &self.template
+    }
+
+    /// How many digits the videos' numbers get: as many as the list's size has (or its last
+    /// number listed, when the site doesn't say its size), at least two.
+    fn number_width(&self) -> usize {
+        let last = self.entries.iter().map(|e| e.index).max().unwrap_or(0);
+        mdm_tools::playlist::number_width(self.total.unwrap_or(0).max(last))
+    }
+
+    /// The name `e` is saved under, before it is cleaned (the template filled).
+    fn name_of(&self, e: &Entry, width: usize) -> String {
+        mdm_tools::playlist::fill(&self.template, e, width)
+    }
+
+    /// The first chosen video's file name as it will be saved (cleaned, with its type; numbered
+    /// on only if the name is taken when it starts): the preview under the template.
+    pub fn preview(&self) -> Option<String> {
+        let e = self
+            .entries
+            .iter()
+            .zip(&self.checked)
+            .find(|(_, on)| **on)
+            .map(|(e, _)| e)
+            .or(self.entries.first())?;
+        let stem = mdm_engine::naming::sanitize(&self.name_of(e, self.number_width()));
+        Some(format!("{stem}.{}", self.saved_ext()))
+    }
+
+    /// The window's file type (#2667), `chosen` with ffmpeg there (`merge`) or not: set each
+    /// frame once the quality is (a sound alone keeps its own file).
+    pub fn set_container(&mut self, chosen: mdm_tools::video::Container, merge: bool) {
+        self.mkv = self.container_for(merge, chosen) == mdm_tools::video::Container::Mkv;
+    }
+
+    /// The type the chosen videos are saved as: `mkv` in an MKV, else the quality's own.
+    fn saved_ext(&self) -> &'static str {
+        if self.mkv { "mkv" } else { self.ext }
+    }
+
+    /// The file name template's box, and a menu that adds a field to it, on a row from `at` to
+    /// `right`; the first file's name under it, on the line at `preview_y` (#2653). In the
+    /// window's own coordinates, mirrored in a right-to-left language as `winui::r` is.
+    pub fn names_row(&mut self, ui: &mut Ui, at: Pos2, right: f32, preview_y: f32) {
+        let p = ui.painter().clone();
+        // i18n: a menu button beside the file name template of a playlist's videos: it adds a field (the number, the title...) to the template
+        let add_label = crate::i18n::mark("Add a field");
+        let menu_w = winui::menu_button_width(&p, add_label, 90.0, 160.0);
+        let edit_rc = winui::rect(egui::Rect::from_min_max(
+            at,
+            pos2(right - menu_w - 8.0, at.y + 21.0),
+        ));
+        winui::edit(ui, edit_rc, &mut self.template, true, false)
+            // i18n: hover text over the file name template of a playlist's videos; keep the fields in braces as they are
+            .on_hover_text(crate::i18n::t(
+                "Fields: {number} {title} {channel} {date} {id}, with any text between them",
+            ));
+        let items = [
+            // i18n: a field of a playlist's file name template: the video's number in the list (01, 02...)
+            crate::i18n::t("Number in the list"),
+            // i18n: a field of a playlist's file name template: the video's title
+            crate::i18n::t("Title"),
+            // i18n: a field of a playlist's file name template: the video's channel or uploader
+            crate::i18n::t("Channel"),
+            // i18n: a field of a playlist's file name template: the day the video was uploaded
+            crate::i18n::t("Upload date"),
+            // i18n: a field of a playlist's file name template: the video's id on its site
+            crate::i18n::t("Video id"),
+        ];
+        let menu_rc = winui::rect(egui::Rect::from_min_size(
+            pos2(right - menu_w, at.y),
+            egui::vec2(menu_w, 21.0),
+        ));
+        if let Some(i) = winui::menu_button(ui, menu_rc, add_label, &items, "playlist-field")
+            && let Some(field) = mdm_tools::playlist::FIELDS.get(i)
+        {
+            self.template = with_field(&self.template, field);
+        }
+        let Some(name) = self.preview() else { return };
+        let text = crate::i18n::fmt(
+            // i18n: under a playlist's file name template: the name the first video will be saved under; {name} is a file name
+            crate::i18n::t("First file: {name}"),
+            // Its extension after it, as the window reads (#2685).
+            &[("name", &crate::i18n::file_name(&name))],
+        );
+        let rc = winui::fit(
+            ui,
+            &p,
+            at.x,
+            preview_y,
+            &text,
+            winui::MUTED(),
+            right,
+            "playlist-preview",
+        );
+        winui::readable(ui, rc, "playlist-preview", &text);
     }
 
     /// List from entry `from`: to the end when the size is known, else a page.
@@ -304,6 +455,19 @@ impl PlaylistView {
         self.sound
     }
 
+    /// The file type the quality chosen is named with (`m4a`, `mp3`; yt-dlp may save another).
+    pub fn sound_ext(&self) -> &'static str {
+        self.ext
+    }
+
+    /// The quality chosen converts the sound (MP3, Opus, FLAC), which keeps no chapters (#827).
+    pub fn converts(&self) -> bool {
+        let picks = picks(true);
+        picks
+            .get(self.pick.min(picks.len().saturating_sub(1)))
+            .is_some_and(|p| mdm_tools::resolve::audio_conversion(&p.selector).is_some())
+    }
+
     /// Fewer listed than the site says the list has.
     fn short(&self) -> bool {
         self.total.is_some_and(|t| (self.entries.len() as u64) < t)
@@ -315,24 +479,45 @@ impl PlaylistView {
     }
 
     /// The status line, up to English x `status` (none: a helper's install has the line), then
-    /// the checklist and its buttons, between the address and Save to.
-    pub fn middle(&mut self, ui: &mut Ui, o: Pos2, status: Option<f32>) {
+    /// the checklist and its buttons, between the address and Save to, in a window `width` wide
+    /// that the user made `grown` taller than its least (#2848): the checklist takes it.
+    pub fn middle(&mut self, ui: &mut Ui, o: Pos2, status: Option<f32>, width: f32, grown: f32) {
         self.take(ui.ctx());
         if let Some(right) = status {
             self.status_line(ui, o, right);
         }
-        self.notes(ui, o);
-        self.checklist(ui, o);
-        self.buttons(ui, o, self.entries.len());
+        self.notes(ui, o, width);
+        self.checklist(ui, o, width, grown);
+        self.buttons(ui, pos2(o.x, o.y + grown), width, self.entries.len());
     }
 
     /// Listing (a spinner, how far) or listed (the title, how many).
     fn status_line(&self, ui: &mut Ui, o: Pos2, right: f32) {
         let p = ui.painter().clone();
         let line_y = o.y + 70.0;
-        let n = self.entries.len();
-        let status = if self.listing.is_some() {
+        if self.listing.is_some() {
             crate::torrentdlg::spinner(ui, pos2(o.x + 18.0, line_y - 4.0), 6.0);
+        }
+        let status = self.status_text();
+        let x = if self.listing.is_some() { 31.0 } else { 11.0 };
+        let rc = winui::fit(
+            ui,
+            &p,
+            o.x + x,
+            line_y,
+            &status,
+            winui::TEXT(),
+            o.x + right,
+            "playlist-status",
+        );
+        // How far the listing is, or where it stopped, is read out too.
+        winui::readable(ui, rc, "playlist-status", &status);
+    }
+
+    /// The status line's words: listing (how far) or listed (the title, how many).
+    fn status_text(&self) -> String {
+        let n = self.entries.len();
+        if self.listing.is_some() {
             match self.total {
                 Some(t) => crate::i18n::fmt(
                     // i18n: in Download video, while a playlist is listed: {n} videos listed so far, {total} in all
@@ -379,24 +564,11 @@ impl PlaylistView {
                     ("count", &crate::i18n::integer(n as u64)),
                 ],
             )
-        };
-        let x = if self.listing.is_some() { 31.0 } else { 11.0 };
-        let rc = winui::fit(
-            ui,
-            &p,
-            o.x + x,
-            line_y,
-            &status,
-            winui::TEXT(),
-            o.x + right,
-            "playlist-status",
-        );
-        // How far the listing is, or where it stopped, is read out too.
-        winui::readable(ui, rc, "playlist-status", &status);
+        }
     }
 
     /// Why nothing is listed, or that the list was cut at the most MDM lists.
-    fn notes(&self, ui: &mut Ui, o: Pos2) {
+    fn notes(&self, ui: &mut Ui, o: Pos2, width: f32) {
         let p = ui.painter().clone();
         let (text, color) = if let Some(e) = &self.error {
             (e.clone(), winui::ERROR())
@@ -420,25 +592,25 @@ impl PlaylistView {
             o.y + 86.0,
             &text,
             color,
-            o.x + 489.0,
+            o.x + width - 11.0,
             "playlist-note",
         );
         winui::readable(ui, rc, "playlist-note", &text);
     }
 
     /// The checklist: only the rows in view are drawn, whatever the list's length.
-    fn checklist(&mut self, ui: &mut Ui, o: Pos2) {
+    fn checklist(&mut self, ui: &mut Ui, o: Pos2, width: f32, grown: f32) {
         let n = self.entries.len();
         // i18n: what a screen reader calls the list of a playlist's videos
         self.rows.name = crate::i18n::t("Videos");
         let (entries, checked) = (&self.entries, &self.checked);
         // Each video after the icon of the file it will give (the quality chosen's type).
-        let file = format!("video.{}", self.ext);
+        let file = format!("video.{}", self.saved_ext());
         let mut toggle = None;
         let ev = winui::row_list(
             ui,
             "playlist-rows",
-            r(o, 11.0, 94.0, 478.0, 120.0),
+            r(o, 11.0, 94.0, width - 22.0, 120.0 + grown),
             n,
             17.0,
             &mut self.rows,
@@ -498,7 +670,7 @@ impl PlaylistView {
     }
 
     /// Select all, Select none; Stop listing or Load more; how many are chosen.
-    fn buttons(&mut self, ui: &mut Ui, o: Pos2, n: usize) {
+    fn buttons(&mut self, ui: &mut Ui, o: Pos2, width: f32, n: usize) {
         let p = ui.painter().clone();
         // i18n: button in Download video for a channel: list its next videos
         let load_more = crate::i18n::mark("Load more");
@@ -590,7 +762,7 @@ impl PlaylistView {
                 ("total", &crate::i18n::integer(n as u64)),
             ],
         );
-        winui::text_right(&p, o.x + 489.0, o.y + 236.0, &chosen, winui::MUTED());
+        winui::text_right(&p, o.x + width - 11.0, o.y + 235.0, &chosen, winui::MUTED());
     }
 
     /// The Quality drop-down (where a single video has its File name).
@@ -653,25 +825,65 @@ impl PlaylistView {
         start_now: bool,
         context: &mdm_ipc::Command,
         category: crate::model::Category,
+        container: mdm_tools::video::Container,
     ) -> PlaylistAdd {
         let picks = picks(merge);
         let pick = &picks[self.pick.min(picks.len() - 1)];
+        let container = self.container_for(merge, container);
+        let width = self.number_width();
         let entries = self
             .entries
             .iter()
             .zip(&self.checked)
             .filter(|(_, on)| **on)
-            .filter_map(|(e, _)| Some((url::Url::parse(&e.url).ok()?, e.title.clone())))
+            .filter_map(|(e, _)| Some((url::Url::parse(&e.url).ok()?, self.name_of(e, width))))
             .collect();
+        // Every video's sound in Options' language when it has it, else its original (#1961).
+        let selector = crate::settings::sound_language()
+            .and_then(|l| mdm_tools::resolve::language_filter(&l, true))
+            .map_or_else(
+                || pick.selector.clone(),
+                |f| mdm_tools::resolve::with_language(&pick.selector, &f),
+            );
         PlaylistAdd {
             entries,
-            selector: pick.selector.clone(),
-            ext: pick.ext,
+            selector,
+            ext: match container {
+                mdm_tools::video::Container::Mkv => "mkv",
+                mdm_tools::video::Container::Mp4 => pick.ext,
+            },
             folder: folder.join(mdm_engine::naming::sanitize(&self.title)),
             category,
             start_now,
             context: context.clone(),
+            subs: Default::default(),
+            remember: None,
+            container,
         }
+    }
+
+    /// The file the chosen quality's videos go into when `chosen` is asked for (#2667): an MKV
+    /// for a video quality with ffmpeg (`merge`), else as before.
+    pub fn container_for(
+        &self,
+        merge: bool,
+        chosen: mdm_tools::video::Container,
+    ) -> mdm_tools::video::Container {
+        if merge && !self.sound {
+            chosen
+        } else {
+            mdm_tools::video::Container::Mp4
+        }
+    }
+}
+
+/// `template` with `field` added at its end, after ` - ` when it ends in a word or a field.
+fn with_field(template: &str, field: &str) -> String {
+    let t = template.trim_end();
+    if t.ends_with(|c: char| c.is_alphanumeric() || c == '}') {
+        format!("{t} - {field}")
+    } else {
+        format!("{template}{field}")
     }
 }
 
@@ -687,12 +899,68 @@ impl Drop for PlaylistView {
 mod tests {
     use super::*;
 
+    /// #2653: the template names the ticked videos, numbered to the list's size, and the
+    /// preview shows the first ticked one's file as it will be saved; the default is the title.
+    #[test]
+    fn a_template_names_the_videos_and_shows_the_first() {
+        let plain = PlaylistView::sample("");
+        assert_eq!(
+            plain.preview().as_deref(),
+            Some("Segmented downloads, explained.mp4"),
+            "as before templates"
+        );
+        let mut v = PlaylistView::sample("").with_template("{number} - {title} ({date})");
+        v.checked[0] = false;
+        assert_eq!(
+            v.preview().as_deref(),
+            Some("02 - Resuming a broken download (2026-11-07).mp4"),
+            "the first ticked video"
+        );
+        let add = v.add(
+            Path::new("Saved"),
+            true,
+            false,
+            &Default::default(),
+            crate::model::Category::Video,
+            Default::default(),
+        );
+        let names: Vec<&str> = add.entries.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "02 - Resuming a broken download (2026-11-07)",
+                "03 - Torrents and magnet links (2026-11-12)",
+                "05 - Queues and the scheduler (2026-11-22)",
+                "06 - Video pages and subtitles (2026-11-27)",
+            ]
+        );
+        assert_eq!(
+            PlaylistView::sample("").with_template(" ").template(),
+            "{title}",
+            "an empty template saved: the title"
+        );
+    }
+
+    /// Add a field: after ` - ` when the template ends in a word or a field.
+    #[test]
+    fn a_field_is_added_at_the_end() {
+        assert_eq!(with_field("{number}", "{title}"), "{number} - {title}");
+        assert_eq!(with_field("{number}. ", "{title}"), "{number}. {title}");
+        assert_eq!(with_field("", "{title}"), "{title}");
+    }
+
     /// The qualities for a whole list: with ffmpeg the merged ones and MP3, without it only
     /// single files; heights as "at most".
     #[test]
     fn qualities_for_a_list() {
         let m = picks(true);
         assert_eq!(m[0].selector, "bv*+ba/b");
+        // #1439: the most compatible, right after the best.
+        assert_eq!(
+            m[1].selector,
+            "bv[vcodec^=avc]+ba[acodec^=mp4a]/b[vcodec^=avc][acodec^=mp4a]"
+        );
+        assert_eq!(picks(false)[1].selector, "b[vcodec^=avc][acodec^=mp4a]");
         assert_eq!(
             m[DEFAULT_PICK].selector,
             "bv*[height<=1080]+ba/b[height<=1080]"

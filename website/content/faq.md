@@ -15,11 +15,21 @@ No. MDM is an independent program written from scratch in Rust, with no connecti
 
 ### How is MDM different from IDM? {#mdm-vs-idm}
 
-The layout is familiar on purpose: the toolbar, the categories, the download list, the progress window with every connection, queues and the scheduler. The differences: MDM is free and open source, downloads BitTorrent and magnet links in the same list, finished faster in [our benchmark](/benchmark.html), speaks 86 languages and has builds for Linux and macOS. IDM is the more mature product, refined over many years. See the full [comparison](/idm-alternative.html).
+The layout is familiar on purpose: the toolbar, the categories, the download list, the progress window with every connection, queues and the scheduler. The differences: MDM is free and open source, downloads BitTorrent and magnet links in the same list, finished faster in [our benchmark](/benchmark.html), speaks 87 languages and has builds for Linux and macOS. IDM is the more mature product, refined over many years. See the full [comparison](/idm-alternative.html).
+
+### Why does MDM show a larger memory figure than IDM? {#memory-vs-idm}
+
+Windows reports two different memory numbers. Memory in use (Task Manager's "Memory" column, the private working set) is what a program is holding in RAM right now. Committed memory (Process Explorer's "Private Bytes", Resource Monitor's "Commit") is memory Windows has set aside for the program; most of it can be paged out, so it doesn't mean the program is using that much RAM.
+
+On one test machine (Windows 11, MDM 0.5.2, IDM 6.42, release builds), memory in use in the tray was 6–9 MB for MDM and about 6 MB for IDM. With its window open, MDM uses about 70 MB right after it starts, and about 10 MB once the window has been hidden in the tray, which gives memory back to Windows. Committed memory was 130–160 MB for MDM and about 10 MB for IDM. While MDM downloads fast, its memory in use can rise to a few hundred MB for a moment (it holds data in memory while the disk catches up); it drops back within seconds of the download ending, and in the tray it hands the rest back to Windows within about ten minutes.
 
 ### Is it safe? Does it contain adware or spyware? {#is-it-safe}
 
 MDM contains no adware, spyware, bundled offers or tracking. Its whole source code is public, so anyone can check what it does, and every release is built from that code by GitHub's servers, where the build can be inspected. The helper programs it can fetch for videos are verified before they run: yt-dlp against its developers' signing key, ffmpeg against its published checksums. Download MDM only from [this site](/download.html) or the project's GitHub releases.
+
+### My antivirus flags MDM. Is it a virus? {#antivirus}
+
+No, if it came from [this site](/download.html) or [GitHub Releases]({{REPO}}/releases). Some antivirus programs judge a program they don't know by an educated guess, not by a known virus: detection names such as `Malware.AI`, `Gen:`, `ML` or `Heur` mean such a guess. What they flag most is a new download few people have run yet, without a publisher's signature; MDM's installer isn't code-signed yet. To be sure your copy is ours, compare its SHA-256 checksum with the release's `SHA256SUMS.txt`. MDM is open source and every release is built in public, by GitHub Actions, so anyone can read and rebuild it. Then report the file to your antivirus as a false positive, and [tell us on GitHub]({{REPO}}/issues) so we can report it too. The commands and the antivirus makers' report pages: [My antivirus flags MDM](/help/troubleshooting.html#antivirus).
 
 ### Does MDM collect my data? {#privacy}
 
@@ -33,11 +43,11 @@ MDM is made by Ahmed Nefzaoui, an independent developer, and is open to contribu
 
 ### Which systems does it run on? {#systems}
 
-Windows 10 and 11, 64-bit, is the main platform. Builds for Linux (AppImage, .deb, .rpm and .tar.gz) and macOS (.dmg) come with every release too; today's are marked experimental. From version 0.5.0, Linux isn't experimental any more: it is checked on GNOME, KDE Plasma, Xfce and Cinnamon, in Wayland sessions too, and its packages in clean Ubuntu, Debian and Fedora systems. Still to come there: the Flatpak Firefox isn't checked yet, and screen readers (Orca) don't read MDM's windows yet. macOS stays experimental. See [Windows, Mac and Linux](/features/systems.html) and [Download](/download.html).
+Windows 10 and 11 is the main platform, on 64-bit PCs (x64); from version 0.6.0, on Windows on ARM PCs and 32-bit Windows 10 too, each with files of its own. Linux is supported too, with an AppImage, a .deb, an .rpm and a .tar.gz in every release: since version 0.5.0 it isn't experimental any more, and it is checked on GNOME, KDE Plasma, Xfce and Cinnamon, in Wayland sessions too, and its packages in clean Ubuntu, Debian and Fedora systems. Still to come there: the Flatpak Firefox isn't checked yet, and screen readers (Orca) don't read MDM's windows yet. macOS builds (.dmg) come with every release too. For phones, an Android app comes with version 0.6.0: see "Is there an Android app?" below. See [Windows, Mac and Linux](/features/systems.html) and [Download](/download.html).
 
 ### Does it run on Windows 7 or 8? {#windows-7}
 
-No. MDM needs Windows 10 or 11, 64-bit. The Rust toolchain it is built with no longer supports Windows 7 and 8, and neither does Microsoft.
+No. MDM needs Windows 10 or 11. The Rust toolchain it is built with no longer supports Windows 7 and 8, and neither does Microsoft.
 
 ### Can I use it without installing it? {#portable}
 
@@ -81,7 +91,7 @@ Eight per download by default, and up to 32 if you choose in **Options → Conne
 
 ### Can it resume broken downloads? {#resume}
 
-Yes. MDM writes its progress as it goes, so after a lost connection, a crash or a restart it carries on where it stopped. Before resuming it checks that the file on the server hasn't changed. When a download address has expired, **Refresh download address** lets you give it a fresh one and keep the data. See [Resume a broken download](/help/guide-resume-broken-download.html).
+Yes. MDM writes its progress as it goes, so after a lost connection, a crash or a restart it carries on where it stopped. Before resuming it checks that the file on the server hasn't changed. When a download address has expired, **Refresh download address** lets you give it a fresh one and keep the data: from version 0.6.0 it opens a small window that waits while you start the download again on the page, and the same download carries on. A file that lives on several servers can come from all of them at once ([Mirrors](/features/mirrors.html)). See [Resume a broken download](/help/guide-resume-broken-download.html).
 
 ### Can I limit the download speed? {#speed-limit}
 
@@ -97,13 +107,34 @@ Yes: `ftp://`, and FTP over TLS both ways (`ftpes://` and `ftps://`), with sever
 
 ### Does it support proxies? {#proxy}
 
-Yes: HTTP and SOCKS proxies, and proxy auto-config (PAC) scripts, in **Options → Proxy / Socks**. See [Options](/help/options.html). To keep every download on a VPN, see [Network adapter](/features/network-adapter.html).
+Yes: HTTP, HTTPS and SOCKS proxies (SOCKS5 and, from version 0.6.0, SOCKS4), and proxy auto-config (PAC) scripts, in **Options → Proxy / Socks**. See [Options](/help/options.html). From version 0.6.0, you can also give one site its own proxy, or none, and leave the rest alone: see "Can one site use a different proxy?" below. To keep every download on a VPN, see [Network adapter](/features/network-adapter.html).
+
+### Can I watch a video while it is still downloading? {#preview}
+
+From version 0.6.0, yes, for videos and songs. Right-click the unfinished download and choose **Preview**: your player opens the file from its start while MDM goes on downloading. It plays in order, so jumping far ahead may wait for that part. For other kinds of file, Preview stays greyed out. See [Preview while downloading](/features/preview-while-downloading.html).
+
+### Can one site use a different proxy? {#site-proxy}
+
+From version 0.6.0, yes. **Options → Connection → Site rules...** gives one site (or `*.example.com`) its own proxy, or none, its own User-Agent and headers, or its own number of connections, and every other download goes the way it did. See [Site rules](/features/site-rules.html).
+
+### Can I download only some of the files in a folder, a ZIP or a release? {#pick-files}
+
+From version 0.6.0, yes. Paste a folder's address, a shared Google Drive folder, a Hugging Face model or a GitHub release and MDM lists every file with its size. Tick the ones you want. For a ZIP on a web server, MDM can fetch just the files you tick, if the server can send parts of a file. See [Folders, Drive, GitHub and ZIPs](/features/pick-files.html).
 
 ## Video and torrents
 
 ### How do I download a video from YouTube or another site? {#download-video}
 
-Point at the video in your browser and click the **Download video** button that appears over it, or paste the page's address into **Tasks → Download video from a page**. MDM lists every quality the site offers, with sizes; pick one and it downloads like any file. It uses yt-dlp, which supports thousands of sites. Download only videos you have the right to. See [Download a video from a page](/help/guide-video-from-page.html).
+Point at the video in your browser and click the **Download video** button that appears over it, or paste the page's address into **Tasks → Download video from a page**. MDM lists every quality the site offers, with sizes; pick one and it downloads like any file. From version 0.6.0 the list also says each quality's file type, picture code and HDR, you can choose the sound language, and you can download just a part of a video. It uses yt-dlp, which supports thousands of sites. Download only videos you have the right to. See [Download a video from a page](/help/guide-video-from-page.html).
+
+### Why does installing yt-dlp or another helper time out? {#helper-install-timeout}
+
+MDM downloads yt-dlp, ffmpeg and gallery-dl from their official releases on GitHub (on Windows, ffmpeg comes with MDM and isn't downloaded). Where GitHub can't be reached or is very slow, as often in mainland China, the install stops with "the server did not answer in time". Two ways around it:
+
+- With a proxy program (Clash, v2rayN and the like), enter its address and port in **Options → Proxy / Socks** (**Manual proxy/socks configuration**, often `127.0.0.1` and `7890`), or choose **Use system settings** when the program sets Windows' proxy. Then click **Install yt-dlp** again: MDM's own downloads, its helpers included, go through it.
+- Or download the program in your browser (yt-dlp's is on [its release page](https://github.com/yt-dlp/yt-dlp/releases/latest)), then in **Download video from a page** click **Helpers...**, then **Use another program...** in its row, and choose the file. MDM uses it from then on; keep it up to date yourself.
+
+See [Proxy / Socks](/help/options.html#proxy--socks) and [Use your own copies](/help/video.html#use-your-own-copies).
 
 ### Can it download a video's subtitles? {#subtitles}
 
@@ -115,17 +146,31 @@ No. MDM doesn't break copy protection (DRM), by design. Videos that are protecte
 
 ### Does it download torrents? {#torrents}
 
-Yes, built in: open a `.torrent` file or paste a magnet link, tick the files you want in the folder tree, and the torrent downloads in the same list as everything else, with its peers, trackers and pieces one tab away. See [Torrents](/help/torrents.html).
+Yes, built in: open a `.torrent` file or paste a magnet link, tick the files you want in the folder tree, and the torrent downloads in the same list as everything else, with its peers, trackers and pieces one tab away. From version 0.6.0 you can also watch a film while it is still downloading (see "Can I watch a video while it is still downloading?" below). See [Torrents](/help/torrents.html).
 
 ### Does it keep uploading after a torrent finishes? {#seeding}
 
-No, unless you want it to. While a torrent downloads it trades pieces with other people, as every torrent client does. When it finishes, it stops, like any other download. Turn on **Keep sharing torrents after they finish** in Options if you'd like to give back.
+<!--@coming 0.6.0-->
+
+Only if you say so. While a torrent downloads it trades pieces with other people, as every torrent client does. The first time one finishes, MDM asks once whether to keep sharing. Yes: it stops by itself at a share ratio of 1.00, uses at most half of your upload speed and pauses on mobile data and hotspots. No: a finished torrent stops, like any other download. **Tasks → Torrent settings...** changes it any time.
 
 ## Help and more
 
+### Is there an Android app? {#android}
+
+<!--@apk-out It needs Android 8.0 or later and is out as an APK from GitHub, which downloads from YouTube too. A Google Play edition, which doesn't download from YouTube, follows when its listing is public.--><!--@apk-soon It comes with version 0.6.0 as an APK from GitHub, which downloads from YouTube too, and needs Android 8.0 or later. A Google Play edition, which doesn't download from YouTube, follows when its listing is public.--> It keeps downloading in the background, and has video, torrents, queues and a browser that blocks ads. See [Android](/android.html).
+
+### Can I send a download to my phone or another computer? {#send-to}
+
+From version 0.6.0, yes. Right-click a download, choose **Send to** and pick a paired device on your network: it downloads there, or the finished file is handed over. You pair once with a code, and nothing goes through the internet. See [Send to](/features/send-to.html). To add downloads from your phone's browser without installing anything, see [Remote control](/features/remote.html).
+
+### Does it run on an ARM computer or 32-bit Windows? {#arm}
+
+Files for Windows on ARM, 32-bit Windows 10 and Linux on ARM come with version 0.6.0. They are new files, not yet proven on every kind of computer, so please [tell us how they go](https://github.com/anefzaoui/misterdownloadmanager/issues/new/choose). See [Windows, Mac and Linux](/features/systems.html).
+
 ### Is MDM available in my language? {#languages}
 
-Very likely: MDM speaks 86 languages, every display language Windows 11 offers, chosen on the first start or any time in **View → Language**. Arabic, Hebrew, Persian, Urdu and Uyghur are laid out right to left. See [all the languages](/languages.html) and how to help improve yours.
+Very likely: MDM speaks 87 languages, every display language Windows 11 offers, chosen on the first start or any time in **View → Language**. Arabic, Hebrew, Persian, Urdu and Uyghur are laid out right to left. See [all the languages](/languages.html) and how to help improve yours.
 
 ### Can other programs or scripts control MDM? {#automation}
 

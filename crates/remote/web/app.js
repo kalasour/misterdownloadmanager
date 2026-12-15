@@ -31,6 +31,13 @@ function size(n) {
   return unit('{n} GB', num(n / 1073741824, 2));
 }
 function speed(n) {
+  // Options → Regional → speeds in bits per second (#2674): decimal, as lines are sold.
+  if (TX.speed_bits === '1') {
+    const b = n * 8;
+    if (b < 999950) return unit('{n} Kbit/s', num(b / 1e3, 1));
+    if (b < 999950000) return unit('{n} Mbit/s', num(b / 1e6, 1));
+    return unit('{n} Gbit/s', num(b / 1e9, 2));
+  }
   if (n < 1048576) return unit('{n} KB/sec', num(n / 1024, 1));
   return unit('{n} MB/sec', num(n / 1048576, 1));
 }
@@ -96,7 +103,8 @@ function showPair() {
   $('pair').hidden = false;
   if (!$('name').value) $('name').value = guessName();
   // A code from the QR code MDM shows (#pair=12345678): filled in, never sent anywhere else.
-  const m = /^#pair=(\d{8})$/.exec(location.hash);
+  // The certificate's fingerprint after it (&fp=…) is for MDM's own app, which pins it.
+  const m = /^#pair=(\d{8})(?:&fp=[0-9a-f]{64})?$/.exec(location.hash);
   if (m) { $('code').value = m[1].slice(0, 4) + ' ' + m[1].slice(4); history.replaceState(null, '', location.pathname); }
   ($('code').value ? $('name') : $('code')).focus();
 }

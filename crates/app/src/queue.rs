@@ -11,6 +11,18 @@ use serde::{Deserialize, Serialize};
 /// with 30 seconds interval".
 pub const RETRY_DELAY: Duration = Duration::from_secs(30);
 
+/// A running torrent that got no data for this long (no peers, or none that send) stops holding
+/// its queue's place (#2738): it goes on looking, and the next download starts meanwhile.
+pub const STALL_AFTER: Duration = Duration::from_secs(5 * 60);
+
+/// [`STALL_AFTER`], or MDM_TEST_TORRENT_STALL_SECS's seconds (a test's run of the real app).
+pub fn stall_after() -> Duration {
+    std::env::var("MDM_TEST_TORRENT_STALL_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .map_or(STALL_AFTER, Duration::from_secs)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Schedule {
@@ -69,6 +81,21 @@ impl Schedule {
         match self.once {
             Some(d) => d == date,
             None => self.days[weekday % 7],
+        }
+    }
+
+    /// A start time still to come (#2487): "Once at" a date and time not reached yet on
+    /// `date` at `now_s` seconds past midnight, or a daily start on any ticked day.
+    pub fn start_to_come(&self, date: (i32, u32, u32), now_s: u32) -> bool {
+        let Some((h, m, s)) = self.start_at else {
+            return false;
+        };
+        match self.once {
+            Some(d) => {
+                d > date
+                    || (d == date && u32::from(h) * 3600 + u32::from(m) * 60 + u32::from(s) > now_s)
+            }
+            None => self.days.iter().any(|&d| d),
         }
     }
 }
@@ -142,6 +169,10 @@ pub enum Member {
     /// Stopped by hand while the queue runs: left alone until started again (#341).
     Held,
     Running,
+    /// A torrent running without getting data for [`STALL_AFTER`] (#2738): it goes on, but
+    /// doesn't count against `files_at_once`, so the next download starts; once data comes, it
+    /// counts again.
+    Stalled,
     Complete,
     /// Failed `tries` times, last at `at`.
     Failed {
@@ -170,7 +201,7 @@ pub fn to_start(q: &Queue, member: impl Fn(u64) -> Member, now: Instant) -> Vec<
                 q.schedule.retries.is_none_or(|max| tries < max)
                     && now.duration_since(at) >= RETRY_DELAY
             }
-            Member::Running | Member::Complete | Member::Held => false,
+            Member::Running | Member::Stalled | Member::Complete | Member::Held => false,
         };
         if ready {
             out.push(*id);
@@ -186,7 +217,7 @@ pub fn finished(q: &Queue, member: impl Fn(u64) -> Member) -> bool {
     q.items.iter().all(|id| match member(*id) {
         Member::Complete => true,
         Member::Failed { tries, .. } => q.schedule.retries.is_some_and(|max| tries >= max),
-        Member::Waiting | Member::Held | Member::Running => false,
+        Member::Waiting | Member::Held | Member::Running | Member::Stalled => false,
     })
 }
 
@@ -198,13 +229,47 @@ pub fn requeue_failed(q: &mut Queue, id: u64) {
     }
 }
 
-/// Did the clock pass `t` (h, m, s) between `prev` and `now` (seconds since midnight)?
-pub fn crossed(t: (u8, u8, u8), prev: u32, now: u32) -> bool {
+/// Whether a download can go to `queue` by Move to queue or a drag onto the queue (#2692): not
+/// there already, and, finished, only to a synchronization queue (the others hold files still to
+/// download).
+pub fn can_join(queue: &Queue, id: u64, finished: bool) -> bool {
+    !queue.items.contains(&id) && (!finished || queue.sync)
+}
+
+/// Moves downloads (`id`, whether it is finished) into queue `to`, in the order given, at its
+/// end: the one path for Add to queue / Move to queue and a drag onto a queue in the Categories
+/// pane (#2692). A download already in another queue leaves it, so each is in one queue at most;
+/// one that can't join `to` ([`can_join`]) stays where it was. Nothing else changes: a running
+/// download keeps running. Returns how many moved.
+pub fn move_into(queues: &mut [Queue], ids: &[(u64, bool)], to: usize) -> usize {
+    let mut moved = 0;
+    for &(id, finished) in ids {
+        if !queues.get(to).is_some_and(|q| can_join(q, id, finished)) {
+            continue;
+        }
+        for (k, other) in queues.iter_mut().enumerate() {
+            if k != to {
+                other.items.retain(|x| *x != id);
+            }
+        }
+        queues[to].items.push(id);
+        moved += 1;
+    }
+    moved
+}
+
+/// Did the clock pass `t` (h, m, s) between `prev` and `now` (seconds since midnight)? `day`:
+/// today's date against the date at `prev`. Only a date that moved forward crosses midnight; a
+/// clock that went back (summer time's fall-back, an NTP step, the user setting it) passed
+/// nothing, on the same date or back to an earlier one.
+pub fn crossed(t: (u8, u8, u8), prev: u32, now: u32, day: std::cmp::Ordering) -> bool {
+    use std::cmp::Ordering;
     let s = t.0 as u32 * 3600 + t.1 as u32 * 60 + t.2 as u32;
-    if prev <= now {
-        prev < s && s <= now
-    } else {
-        s > prev || s <= now
+    match day {
+        Ordering::Less => false,
+        _ if prev <= now => prev < s && s <= now,
+        Ordering::Greater => s > prev || s <= now,
+        Ordering::Equal => false,
     }
 }
 
@@ -233,6 +298,22 @@ mod tests {
         assert_eq!(to_start(&q(2, &[1, 2, 3]), st, now), vec![2]);
         assert_eq!(to_start(&q(3, &[1, 2, 3]), st, now), vec![2, 3]);
         assert!(to_start(&q(1, &[1, 2, 3]), st, now).is_empty());
+    }
+
+    /// #2738: a torrent that gets no data doesn't hold its place: the next download starts, and
+    /// the queue isn't over while it still runs.
+    #[test]
+    fn a_stalled_torrent_lets_the_next_download_start() {
+        let now = Instant::now();
+        let st = |id| match id {
+            1 => Member::Stalled,
+            2 => Member::Running,
+            _ => Member::Waiting,
+        };
+        assert_eq!(to_start(&q(1, &[1, 3]), st, now), vec![3]);
+        assert!(to_start(&q(1, &[1, 2, 3]), st, now).is_empty());
+        assert_eq!(to_start(&q(2, &[1, 2, 3, 4]), st, now), vec![3]);
+        assert!(!finished(&q(1, &[1]), st));
     }
 
     /// #341: Stop in a running queue is left alone, and the queue isn't over because of it.
@@ -288,11 +369,49 @@ mod tests {
         assert_eq!(qq.items, vec![2, 3, 1]);
     }
 
+    /// #2692: Move to queue and a drag onto a queue move downloads the same way: in the order
+    /// given, out of the queue they were in, finished ones only to a synchronization queue.
+    #[test]
+    fn moved_downloads_are_in_one_queue_in_order() {
+        let mut qs = vec![q(4, &[1, 2, 3]), q(4, &[7]), Queue::new("Sync", true)];
+        // 3 and 1 from the main queue, 9 from none; 5 is finished: not to an ordinary queue.
+        let moved = move_into(&mut qs, &[(3, false), (1, false), (9, false), (5, true)], 1);
+        assert_eq!(moved, 3);
+        assert_eq!(qs[0].items, vec![2]);
+        assert_eq!(qs[1].items, vec![7, 3, 1, 9]);
+        // Again: already there, nothing moves and the order stays.
+        assert_eq!(move_into(&mut qs, &[(1, false), (3, false)], 1), 0);
+        assert_eq!(qs[1].items, vec![7, 3, 1, 9]);
+        // A finished one goes to a synchronization queue, and on from there.
+        assert_eq!(move_into(&mut qs, &[(5, true), (7, false)], 2), 2);
+        assert_eq!(qs[1].items, vec![3, 1, 9]);
+        assert_eq!(qs[2].items, vec![5, 7]);
+        // Each download is in one queue at most.
+        let all: Vec<u64> = qs.iter().flat_map(|q| q.items.clone()).collect();
+        let mut once = all.clone();
+        once.sort_unstable();
+        once.dedup();
+        assert_eq!(all.len(), once.len());
+        // A queue that isn't there (deleted meanwhile) takes nothing.
+        assert_eq!(move_into(&mut qs, &[(2, false)], 9), 0);
+        assert_eq!(qs[0].items, vec![2]);
+    }
+
     #[test]
     fn schedule_time_crossing() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
         let eleven_pm = (23, 0, 0);
-        assert!(crossed(eleven_pm, 82_799, 82_800));
-        assert!(!crossed(eleven_pm, 82_800, 82_801));
-        assert!(crossed((0, 0, 5), 86_398, 6), "across midnight");
+        assert!(crossed(eleven_pm, 82_799, 82_800, Equal));
+        assert!(!crossed(eleven_pm, 82_800, 82_801, Equal));
+        assert!(crossed((0, 0, 5), 86_398, 6, Greater), "across midnight");
+        // A clock that went back (summer time's fall-back, an NTP step) crossed nothing.
+        assert!(
+            !crossed(eleven_pm, 10_799, 7_200, Equal),
+            "3:00 back to 2:00 is not midnight"
+        );
+        assert!(
+            !crossed(eleven_pm, 1_800, 84_600, Less),
+            "0:30 back to 23:30 the day before passed nothing"
+        );
     }
 }

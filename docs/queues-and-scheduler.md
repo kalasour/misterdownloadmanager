@@ -17,6 +17,7 @@ You can add your own queues in the Scheduler, or with **Create new queue** in a 
 
 - In **Download File Info**, click **Download Later** and pick the queue.
 - Or select downloads in the list, right-click and choose **Add to queue**, then the queue. A download that is already in a queue shows **Move to queue** instead.
+- Or drag them from the list onto a queue under **Queues** in the categories pane. The queue you can drop on is highlighted, and a tip says how many downloads move there; let go anywhere else, or press **Escape**, and nothing changes. Hold the pointer over a closed **Queues** for a moment to open it. Dragging works like **Move to queue**: a download in another queue leaves it, a running download keeps running, and finished downloads go only to a synchronization queue. The downloads join the end of the queue in the order the list shows them.
 - To take a download out of its queue, right-click it and choose **Delete from queue**. The download stays in the list.
 
 The **Q** column shows which downloads are in a queue. Under **Queues** in the categories pane, select a queue to see only its downloads.
@@ -37,6 +38,8 @@ Open it with **Scheduler** on the toolbar or **Downloads → Scheduler**. Right-
 *1 the queues, 2 Download limits, 3 the queue's schedule, 4 its files.*
 
 The queues are on the left, with **Download limits** below them. The right side shows the selected queue on two tabs, **Schedule** and **Files in the queue**.
+
+Drag the window's edge, or maximize it, to make it bigger: the list of queues grows taller, and **Files in the queue** shows more files and has room for wider columns. The Scheduler opens again at the size you left it.
 
 - **New queue** asks for a name and adds a queue. **Delete** removes one of your own queues; the two built-in queues can't be deleted. A deleted queue's downloads stay in the list.
 - **Start now** and **Stop** run or halt the selected queue straight away.
@@ -94,6 +97,14 @@ sudo pmset repeat wakeorpoweron MTWRFSU 22:59:00
 
 `sudo pmset repeat cancel` removes it.
 
+### On Android
+
+On a phone, a queue with a start time starts at that time whether MDM is open, in the background or closed (swiped away from the recent apps), with the screen off too. A minute before the start, an alarm starts MDM without its screen, with its downloads' notification ("Starting the queue … at its start time"); at the start time the queue starts, its downloads go on with their notifications, the stop time stops them if one is set, and MDM ends once nothing runs. Open MDM meanwhile and it shows the queue running. A queue never starts twice, however MDM is open. After the phone restarts, MDM sets the alarm again; a start that came while the phone was off waits for the queue's next start.
+
+Android lets MDM do this only when it may set exact alarms: **Settings → Apps → Mister Download Manager → Alarms & reminders**. Android 14 and later don't allow it by themselves, so setting a start time asks, and opens that setting. Without it, the queue starts by itself only while MDM is open; otherwise a notice says "The queue … is due to start", at the start time or up to ten minutes after it (Android's own leeway for apps without exact alarms; longer when the phone is in its deepest sleep): tap it, and MDM opens and starts the queue. The queue's page says so, with a row that opens the setting.
+
+If the phone stopped MDM's notifications, the downloads still run, without them. A phone maker's own battery saver that stops apps it closes may keep MDM from starting at all: allow MDM there (often **Battery → Unrestricted**). From Android 15, Android gives a download service like MDM's 6 hours a day in the background; a queue still running after that waits until MDM is opened.
+
 ## Schedule: when the queue is done
 
 - **Open the following file when done** — for example a sound, a script or a program. **...** picks the file.
@@ -103,10 +114,13 @@ sudo pmset repeat wakeorpoweron MTWRFSU 22:59:00
   - MDM first shows a 30-second countdown. **Cancel** stops it; **Turn off now** goes ahead at once.
   - **Force processes to terminate** closes programs that would otherwise hold Windows up.
 
+Hang up, Exit and Turn off wait until no download is running or finishing any more, the ones outside the queue too, so nothing is cut off halfway. Finishing counts every step MDM takes after the last byte: the file written and named, its archive tested or extracted, the file moved. Until then MDM shows **Waiting for 2 downloads to finish** (the number goes down as they finish), and **Cancel** stops it all. The 30-second countdown starts once the last one is done; a download that starts during it (a queue's next file) makes MDM wait again. A download that fails or that you stop counts as done, and downloads waiting in a queue that isn't running don't count.
+
 ## Files in the queue
 
-- **Download [N] files at the same time** — how many of the queue's downloads run together. The rest wait their turn.
-- The list shows the queue's downloads in the order they will run. The arrow buttons under it move the selected download down or up; the cross takes it out of the queue.
+- **Download [N] files at the same time** — how many of the queue's downloads run together. The rest wait their turn. A torrent that gets no data for 5 minutes (it finds no peers, or none that send) doesn't hold its place: it keeps running and looking for peers, and the next download starts meanwhile. Once data comes again it counts again (the queue starts nothing new until one of its downloads is done). Its event log says when it stalled.
+- The list shows the queue's downloads in the order they will run. Drag a file to the line where you want it to run. Ctrl- or Shift-select several files to move them together, in their current order. To select several with the mouse alone, draw a box, as in File Explorer's details view: a drag on a file's name moves the file, while a drag from the empty part of another column (Size, Status, Time left), from right of the columns or from below the last file draws a box, and the files it touches are selected (hold **Ctrl** to add them to what is selected). After a box, the arrow keys and Shift go on from it. Hold near the top or bottom to scroll a long queue, then choose **Apply**. The arrow buttons move the selection down or up one place, and the cross takes it out of the queue.
+- **Resize a column** of that list: drag the line between two titles, as in the main download list; double-click the line to fit the column to its longest entry, so long file names show whole. MDM keeps the widths for the next time you open the Scheduler.
 
 ## Download limits
 

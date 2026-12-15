@@ -37,15 +37,20 @@ pub struct GalleryDialog {
     start_now: Option<bool>,
     asking: crate::dialogs::FolderGate<()>,
     helpers: Option<crate::helpers::Programs>,
-    /// The helper as found (read again after an install or Helpers, not every frame).
+    /// The helper as the shared status found it (helperstatus.rs, read beside the window); None
+    /// while it is first being read, or read again after an install or Helpers.
     tool: Option<Option<mdm_tools::Installed>>,
+    /// The status's ticket `tool` came from.
+    tool_seen: Option<u64>,
+    /// The ask a newer status must answer before it is taken (an install ended, Helpers closed).
+    tool_wanted: u64,
+    /// On a phone (galleryphone.rs): the dialog for how many files at most.
+    phone_limit: Option<crate::phonekit::Dialog>,
 }
 
-fn tool() -> Option<mdm_tools::Installed> {
-    mdm_tools::tools_dir()
-        .as_deref()
-        .and_then(mdm_tools::gallery::installed)
-}
+// The phone's Download a gallery page, built from phonekit's parts.
+#[path = "galleryphone.rs"]
+mod phonepage;
 
 impl GalleryDialog {
     pub fn new(folder: PathBuf, page: &str) -> Self {
@@ -61,6 +66,25 @@ impl GalleryDialog {
             asking: Default::default(),
             helpers: None,
             tool: None,
+            tool_seen: None,
+            tool_wanted: 0,
+            phone_limit: None,
+        }
+    }
+
+    /// Each frame: gallery-dl as the shared status has it now (helperstatus.rs), taken when a
+    /// newer copy is in; the window's first frame asks for one when the latest is old. No file
+    /// call.
+    fn follow_tool(&mut self) {
+        if self.tool_seen.is_none() && self.tool_wanted == 0 {
+            crate::helperstatus::opened();
+        }
+        let Some(status) = crate::helperstatus::latest_after(self.tool_wanted) else {
+            return;
+        };
+        if self.tool.is_none() || self.tool_seen != Some(status.ticket) {
+            self.tool = Some(status.found.gallery.clone());
+            self.tool_seen = Some(status.ticket);
         }
     }
 
@@ -73,6 +97,7 @@ impl GalleryDialog {
         if let Some(res) = installed {
             self.install = None;
             self.tool = None;
+            self.tool_wanted = crate::helperstatus::refresh();
             if let Err(e) = res {
                 self.error = Some(crate::i18n::fmt(
                     crate::i18n::t("{what} could not be installed: {error}"),
@@ -80,6 +105,7 @@ impl GalleryDialog {
                 ));
             }
         }
+        self.follow_tool();
         let answered = self.check.as_ref().and_then(|s| s.lock().unwrap().take());
         if let Some(res) = answered {
             self.check = None;
@@ -88,21 +114,29 @@ impl GalleryDialog {
                 Err(e) => self.error = Some(e),
             }
         }
-        let out = window(
-            ctx,
-            "gallery-page",
-            // i18n: window title: download an image gallery's files (gallery-dl)
-            "Download a gallery",
-            [500.0, 214.0],
-            false,
-            winui::BG(),
-            |ui, o| self.body(ui, o, rt),
-        );
+        let out = if crate::app::phone::active(ctx) {
+            self.phone_page(ctx, rt)
+        } else {
+            window(
+                ctx,
+                "gallery-page",
+                // i18n: window title: download an image gallery's files (gallery-dl)
+                "Download a gallery",
+                [
+                    500.0,
+                    214.0 + crate::app::phone::phone_buttons_extra(ctx, 3),
+                ],
+                false,
+                winui::BG(),
+                |ui, o| self.body(ui, o, rt),
+            )
+        };
         if let Some(h) = &mut self.helpers
             && !matches!(h.show(ctx, rt), Outcome::Open)
         {
             self.helpers = None;
             self.tool = None;
+            self.tool_wanted = crate::helperstatus::refresh();
             self.checked = None;
         }
         let folder = crate::dialogs::resolve_path(&self.folder);
@@ -127,7 +161,9 @@ impl GalleryDialog {
 
     fn body(&mut self, ui: &mut Ui, o: Pos2, rt: &tokio::runtime::Handle) -> Outcome<()> {
         let p = ui.painter().clone();
-        let tool = self.tool.get_or_insert_with(tool).clone();
+        // None while the helpers are being looked for (`follow_tool`).
+        let checking = self.tool.is_none();
+        let tool = self.tool.clone().flatten();
         text(
             &p,
             o.x + 11.0,
@@ -173,6 +209,18 @@ impl GalleryDialog {
             crate::torrentdlg::spinner(ui, pos2(o.x + 18.0, line_y - 4.0), 6.0);
             let msg = crate::i18n::t("Downloading and verifying gallery-dl...");
             text(&p, o.x + 31.0, line_y, msg, winui::TEXT());
+        } else if checking {
+            // Not said to be missing until it is known (helperstatus.rs).
+            winui::fit(
+                ui,
+                &p,
+                o.x + 11.0,
+                line_y,
+                crate::i18n::t("Checking helpers..."),
+                winui::MUTED(),
+                o.x + status_right,
+                "gallery-offer",
+            );
         } else if tool.is_none() {
             let msg = if can_install {
                 // i18n: in Download a gallery, before gallery-dl is installed
@@ -222,7 +270,9 @@ impl GalleryDialog {
                 let net = crate::settings::own_net();
                 rt.spawn(async move {
                     let res = mdm_tools::gallery::install_latest(&dir, &net, None).await;
-                    *out.lock().unwrap() = Some(res.map_err(|e| crate::errors::tools(&e)));
+                    // What failed and what to do (#816), whole on hover where it's cut.
+                    *out.lock().unwrap() =
+                        Some(res.map_err(|e| crate::errors::tools_and_advice(&e, "gallery-dl")));
                     ctx.request_repaint();
                 });
                 self.install = Some(slot);
@@ -249,10 +299,17 @@ impl GalleryDialog {
                     winui::ERROR(),
                 )
             };
-            let rc = winui::fit(
+            let x = winui::note_mark(
                 ui,
                 &p,
                 o.x + 11.0,
+                line_y,
+                crate::icons::Mark::of_ink(color),
+            );
+            let rc = winui::fit(
+                ui,
+                &p,
+                x,
                 line_y,
                 msg,
                 color,
@@ -262,10 +319,17 @@ impl GalleryDialog {
             winui::readable(ui, rc, "gallery-status", msg);
         }
         if let Some(e) = &self.error {
-            let rc = winui::fit(
+            let x = winui::note_mark(
                 ui,
                 &p,
                 o.x + 11.0,
+                o.y + 88.0,
+                Some(crate::icons::Mark::Fail),
+            );
+            let rc = winui::fit(
+                ui,
+                &p,
+                x,
                 o.y + 88.0,
                 e,
                 winui::ERROR(),
@@ -362,15 +426,19 @@ impl GalleryDialog {
             &[("Helpers...", 90.0)],
             now_at.0 - 8.0 - 11.0,
         )[0];
-        if winui::button(
-            ui,
-            r(o, helpers_at.0, 182.0, helpers_at.1, 21.0),
-            "Helpers...",
-            ButtonKind::Normal,
-            false,
-            None,
-        )
-        .clicked()
+        // A phone: big buttons across the window, Download Now first.
+        let [now_r, later_r, cancel_r, helpers_r] = if crate::app::phone::active(ui.ctx()) {
+            let (b, _) = crate::app::phone::button_rects(o, 182.0, 500.0, 4, true);
+            [b[0], b[1], b[2], b[3]]
+        } else {
+            [
+                r(o, now_at.0, 182.0, now_at.1, 21.0),
+                r(o, later_at.0, 182.0, later_at.1, 21.0),
+                r(o, cancel_at.0, 182.0, cancel_at.1, 21.0),
+                r(o, helpers_at.0, 182.0, helpers_at.1, 21.0),
+            ]
+        };
+        if winui::button(ui, helpers_r, "Helpers...", ButtonKind::Normal, false, None).clicked()
             && self.helpers.is_none()
         {
             self.helpers = Some(crate::helpers::Programs::new());
@@ -381,34 +449,11 @@ impl GalleryDialog {
             (true, true) => ButtonKind::Default,
             (true, false) => ButtonKind::Normal,
         };
-        let now = winui::button(
-            ui,
-            r(o, now_at.0, 182.0, now_at.1, 21.0),
-            "Download Now",
-            kind(true),
-            false,
-            None,
-        )
-        .clicked()
+        let now = winui::button(ui, now_r, "Download Now", kind(true), false, None).clicked()
             || (ready && winui::enter_pressed(ui));
-        let later = winui::button(
-            ui,
-            r(o, later_at.0, 182.0, later_at.1, 21.0),
-            "Later",
-            kind(false),
-            false,
-            None,
-        )
-        .clicked();
-        let cancel = winui::button(
-            ui,
-            r(o, cancel_at.0, 182.0, cancel_at.1, 21.0),
-            "Cancel",
-            ButtonKind::Normal,
-            false,
-            None,
-        )
-        .clicked();
+        let later = winui::button(ui, later_r, "Later", kind(false), false, None).clicked();
+        let cancel =
+            winui::button(ui, cancel_r, "Cancel", ButtonKind::Normal, false, None).clicked();
         if cancel || winui::escape_pressed(ui) {
             return Outcome::Closed;
         }

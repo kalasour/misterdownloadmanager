@@ -21,7 +21,7 @@ param(
   # The name the downloads' addresses use for the lab server (it listens on 127.0.0.1): one the
   # hosts file points there gives the shots a neutral address (docs-shots.yml: downloads.example).
   [string]$UrlHost = "127.0.0.1",
-  [int]$Zoom = 1,
+  [double]$Zoom = 1,
   # A .torrent file: its Add torrent window becomes add-torrent.png.
   [string]$Torrent = "",
   # Only these shots (names without .png); all when empty.
@@ -39,7 +39,9 @@ param(
   # tools/shots/make.py): <what> is a /show argument (options:connection), "@main" (the main
   # window), "@menu:<show argument>" (a menu: every window of ours, composed), or
   # "@download:<path>" (Download File Info for the lab server's <path>, as a browser hands it),
-  # or "@complete:<path>" (the Download complete window once that small file is in).
+  # "@complete:<path>" (the Download complete window once that small file is in), or
+  # "@open:<show argument>" (a popup the app opens itself, combo-open:<id>: every window of ours
+  # composed, "@download:<path>+@open:combo-open:category" over Download File Info).
   # With -Torrent, "@torrent" is its Add torrent window. "a+b" runs /show a first, then shoots b
   # ("theme:metro+@main").
   [string[]]$Show = @(),
@@ -47,7 +49,11 @@ param(
   [switch]$Ui,
   # More settings for the run, as JSON members added to downloads.json's settings
   # ('"video_cookies":"firefox"': Options, Sites Logins, with a browser chosen).
-  [string]$Settings = ""
+  [string]$Settings = "",
+  # A folder with Mesa's opengl32.dll (and libgallium_wgl.dll): the run's new data folder takes
+  # it as its installed Mesa, so MDM_RENDERER=llvmpipe draws with it (the theme matrix,
+  # tools/shots/matrix.py), and the run stops if MDM doesn't load it.
+  [string]$Mesa = ""
 )
 $ErrorActionPreference = "Stop"
 # With -Show, its list instead of the built-in one (unless -Only names some of those too). From
@@ -100,6 +106,29 @@ function New-Window([int]$procId, [string[]]$before) {
   }
   throw "no new window"
 }
+# Waits (up to $Seconds, an error naming what was waited for after that) until `$Test` answers
+# true: the places that waited a fixed time for something the app can tell (#2916).
+function Wait-Until([scriptblock]$Test, [string]$What, [double]$Seconds = 30) {
+  $until = (Get-Date).AddSeconds($Seconds)
+  while (-not (& $Test)) {
+    if ((Get-Date) -gt $until) { throw "$What not seen within $Seconds s" }
+    Start-Sleep -Milliseconds 100
+  }
+}
+# After `/show theme:<id>`: waits until the window says the theme is on it. The app (MDM_LAB_THEME,
+# theme.rs lab_report) writes the active theme's id to that file once a whole frame is drawn with
+# it; a theme that can't apply (unknown, unreadable file) leaves another id there, and the wait
+# ends in an error at the deadline instead of a picture of the previous theme.
+function Wait-Theme([string]$id, [double]$Seconds = 30) {
+  $file = $env:MDM_LAB_THEME
+  $script:themeSeen = ""
+  try {
+    Wait-Until -What "theme '$id' on the window" -Seconds $Seconds -Test {
+      $script:themeSeen = try { (Get-Content -Raw -ErrorAction Stop $file).Trim() } catch { "" }
+      $script:themeSeen -eq $id
+    }
+  } catch { throw "$_ (the window reports '$($script:themeSeen)')" }
+}
 # Is the shot's client area (below the 31 px caption, inside the border) one colour, not yet
 # painted? Sampled every 4 px.
 function Blank([string]$file) {
@@ -117,8 +146,11 @@ function Blank([string]$file) {
 }
 function Shot([int]$procId, [string]$title, [string]$name, [switch]$All) {
   # A progress window's title starts with its percentage, which changes as it downloads: match
-  # what follows it. Wildcard characters in a title are taken literally.
-  $title = [WildcardPattern]::Escape($title) -replace '^\d+(\.\d+)?% ', '*'
+  # what follows it. Wildcard characters in a title are taken literally. In a right-to-left
+  # language the title carries direction marks (U+200E, U+200F, U+061C, U+202A-202E) around the
+  # number and may write it in that language's digits and percent sign (U+066A), so those count.
+  $marks = '[\u200E\u200F\u061C\u202A-\u202E]*'
+  $title = [WildcardPattern]::Escape($title) -replace "^${marks}\d+([.,\u066B\u066C]\d+)?${marks}[%\u066A]${marks}\s+", '*'
   # -All: every window of ours composed (a menu over the main window), not one by its title.
   $by = if ($All) { @{} } else { @{ Title = $title } }
   # A window off the screens can take a moment to paint: shot again until its client area isn't
@@ -147,13 +179,21 @@ function Follow {
   if (-not $n) { throw "MDM ended" }
   Write-Warning "MDM started again (pid $($n.ProcessId)); the shots go on there"
   $script:app = Get-Process -Id $n.ProcessId
-  Start-Sleep 4
+  Wait-Until -What "the main window of the new copy" -Seconds 30 -Test { @(Titles $script:app.Id | Where-Object { $_ -like "Mister Download Manager*" }).Count -gt 0 }
   $script:main = @(Titles $script:app.Id | Where-Object { $_ -like "Mister Download Manager*" })[0]
 }
 $srv = $null; $app = $null
 try {
   if (Test-Path $work) { Remove-Item $work -Recurse -Force }
   New-Item -ItemType Directory -Force "$work\data", "$work\Downloads" | Out-Null
+  if ($Mesa) {
+    # As MDM's own install leaves it (mdm_tools::mesa): tools\mesa\current.json naming the DLL.
+    $gl = Join-Path (Resolve-Path $Mesa).Path "opengl32.dll"
+    if (-not (Test-Path $gl)) { throw "no opengl32.dll in $Mesa" }
+    New-Item -ItemType Directory -Force "$work\data\tools\mesa" | Out-Null
+    # Without a byte-order mark (PowerShell 5's utf8 writes one, which the JSON reader refuses).
+    [IO.File]::WriteAllText("$work\data\tools\mesa\current.json", (@{ version = "0.0.0"; exe = $gl } | ConvertTo-Json))
+  }
   # The language is chosen (no first-start picker); light mode unless asked, dark with View →
   # Always dark, whatever Windows' own mode. Every category's folder is under $work, so no shot
   # shows the user's own folders (or name). Nothing reaches out: no update check, and the torrent
@@ -178,12 +218,22 @@ try {
   $env:MDM_CRASH_TEST = "1"
   $env:MDM_DATA_DIR = "$work\data"
   # Only when asked: MDM_ZOOM overrides View → Interface size (-Settings '"interface_size":150').
-  if ($Zoom -ne 1) { $env:MDM_ZOOM = "$Zoom" } else { Remove-Item Env:MDM_ZOOM -ErrorAction SilentlyContinue }
+  if ($Zoom -ne 1) { $env:MDM_ZOOM = $Zoom.ToString([Globalization.CultureInfo]::InvariantCulture) } else { Remove-Item Env:MDM_ZOOM -ErrorAction SilentlyContinue }
   $env:MDM_OFFSCREEN = "1"
+  # Off-screen windows never have the focus: every title bar is drawn as the active window's.
+  $env:MDM_TEST_ACTIVE = "1"
   if ($At) { $env:MDM_OFFSCREEN_AT = $At }
+  # The app tells which theme is on its window (see Wait-Theme); off-screen runs only.
+  $env:MDM_LAB_THEME = (Join-Path $work "theme-applied.txt")
+  # The Scheduler's "Once at" shows this day, not the day the pictures were taken (off-screen
+  # runs only, scheduler.rs).
+  $env:MDM_LAB_TODAY = "2026-06-01"
   $app = Start-Process -PassThru $Exe
-  Start-Sleep 3
+  Wait-Until -What "the main window" -Seconds 60 -Test { @(Titles $app.Id | Where-Object { $_ -like "Mister Download Manager*" }).Count -gt 0 }
   $main = @(Titles $app.Id | Where-Object { $_ -like "Mister Download Manager*" })[0]
+  if ($Mesa -and -not ((Get-Process -Id $app.Id).Modules | Where-Object { $_.ModuleName -eq "libgallium_wgl.dll" })) {
+    throw "MDM isn't drawing with Mesa's llvmpipe (MDM_RENDERER=$env:MDM_RENDERER)"
+  }
 
   # A list that looks used: finished files, one still coming in (rate-limited: the rate is per
   # connection, so 256K over its 8 connections is about 2 MB/sec).
@@ -194,7 +244,9 @@ try {
     @("ubuntu-26.04-desktop-amd64.iso", "6G", "?rate=256K")
   )
   foreach ($f in $files) {
-    & $Exe /d "$base/gen/$($f[1])/$($f[0])$($f[2])" /p "$work\Downloads" /n
+    # A demo .zip comes from /zipgen (a valid stored ZIP of that size), not /gen (random bytes): MDM tests every finished archive and would show the random one Damaged.
+    $route = if ($f[0] -like "*.zip") { "zipgen" } else { "gen" }
+    & $Exe /d "$base/$route/$($f[1])/$($f[0])$($f[2])" /p "$work\Downloads" /n
     Start-Sleep -Milliseconds 400
   }
   # Let the small ones finish; close the dialogs they open (Download complete, progress), never
@@ -214,6 +266,7 @@ try {
   $windows = [ordered]@{
     "add-url" = "addurl"; "speed-limiter" = "speedlimit"; "scheduler" = "scheduler"
     "options-connection" = "options:connection"; "options-remote" = "options:remote"; "grabber" = "grabber"
+    "options-aria2" = "options:aria2"
     "language-picker" = "language"; "progress" = "progress"
   }
   if ($Torrent -and (Want "add-torrent")) {
@@ -234,7 +287,7 @@ try {
     try { $t = New-Window $app.Id $before } catch { Write-Warning "${name}: no window"; continue }
     # Options with a dialog over it: the dialog is the shot (the second new window).
     $also = @()
-    if ($name -eq "options-panels") {
+    if ($name -in @("options-panels", "options-aria2")) {
       for ($i = 0; $i -lt 50; $i++) {
         $new = @(Titles $app.Id | Where-Object { $before -notcontains $_ })
         if ($new.Count -ge 2) { break }
@@ -257,10 +310,26 @@ try {
     # "theme:metro+@main": /show theme:metro first (no window of its own), then the shot.
     $parts = @($what -split "\+")
     $what = $parts[-1]
+    # "@download:zip/files.zip+zip-preview:3": a window opened first and shot over (its
+    # Download File Info, for Zip preview, #1775), closed with the shot.
+    $first = @()
     foreach ($p in $parts[0..($parts.Count - 2)]) {
       if ($parts.Count -lt 2) { break }
+      if ($p -like "@download:*") {
+        $was = @(Titles $app.Id)
+        & $Exe /d "$base/$($p.Substring(10))"
+        try { $first += New-Window $app.Id $was } catch { Write-Warning "${name}: no window for $p" }
+        Start-Sleep -Milliseconds 2500
+        continue
+      }
+      $was = @(Titles $app.Id)
       & $Exe /show $p
-      Start-Sleep -Milliseconds 1500
+      # A theme: until the window reports it drawn (not a fixed pause); other pre-steps have no
+      # window of their own to wait for.
+      if ($p -like "theme:*") { Wait-Theme $p.Substring(6) } else { Start-Sleep -Milliseconds 1500 }
+      # A window the pre-step opened ("options:general+options:keys": Options first, so the
+      # shot is the dialog over it, whichever comes up first) is closed with the shot.
+      $first += @(Titles $app.Id | Where-Object { $was -notcontains $_ })
     }
     $before = @(Titles $app.Id)
     if ($what -eq "@main") {
@@ -275,6 +344,19 @@ try {
       Shot $app.Id "" $name -All
       # The menu's windows are ours: closed like any other.
       Close-Ours $app.Id "misterdownloadmanager menu*"
+      Start-Sleep -Milliseconds 800
+      continue
+    }
+    if ($what -like "@open:*") {
+      # A drop-down's list or another popup opened by the app's own command line over the
+      # window(s) opened first ("@download:...+@open:combo-open:category"): every window of
+      # ours composed, then the popup and those windows closed.
+      & $Exe /show $what.Substring(6)
+      for ($i = 0; $i -lt 50 -and -not (@(Titles $app.Id) -like "misterdownloadmanager menu*"); $i++) { Start-Sleep -Milliseconds 200 }
+      Start-Sleep -Milliseconds 1200
+      Shot $app.Id "" $name -All
+      Close-Ours $app.Id "misterdownloadmanager menu*"
+      foreach ($w in $first) { Close-Ours $app.Id ([WildcardPattern]::Escape($w)) }
       Start-Sleep -Milliseconds 800
       continue
     }
@@ -304,9 +386,10 @@ try {
       & $Exe /show $what
     }
     try { $t = New-Window $app.Id $before } catch { Write-Warning "${name}: no window"; continue }
-    # Options → Download panels opens a dialog over Options: that dialog is the shot.
-    $also = @()
-    if ($what -eq "options:panels") {
+    # Options → Download panels, Remote → aria2 RPC and Downloads → Download progress dialog
+    # open a dialog over Options: that dialog is the shot.
+    $also = @($first)
+    if ($what -in @("options:panels", "options:aria2", "options:progress")) {
       for ($i = 0; $i -lt 50; $i++) {
         $new = @(Titles $app.Id | Where-Object { $before -notcontains $_ })
         if ($new.Count -ge 2) { break }
@@ -355,7 +438,7 @@ try {
   # A copy started again by itself, and its crash monitor: ours as well.
   Ours | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
   if ($srv) { Stop-Process -Id $srv.Id -ErrorAction SilentlyContinue }
-  Remove-Item Env:MDM_DATA_DIR, Env:MDM_ZOOM, Env:MDM_OFFSCREEN, Env:MDM_OFFSCREEN_AT, Env:MDM_CRASH_TEST -ErrorAction SilentlyContinue
+  Remove-Item Env:MDM_DATA_DIR, Env:MDM_LAB_THEME, Env:MDM_LAB_TODAY, Env:MDM_ZOOM, Env:MDM_OFFSCREEN, Env:MDM_TEST_ACTIVE, Env:MDM_OFFSCREEN_AT, Env:MDM_CRASH_TEST -ErrorAction SilentlyContinue
   # The downloads (a 6 GB file partly fetched) don't stay behind.
   Start-Sleep 1
   Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue

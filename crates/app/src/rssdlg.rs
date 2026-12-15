@@ -133,7 +133,7 @@ impl RssWindow {
         text(
             &p,
             o.x + 22.0,
-            o.y + 57.0,
+            o.y + 56.0,
             // i18n: RSS feeds window: label before the box where a feed's web address is typed
             crate::i18n::t("Feed address:"),
             winui::TEXT(),
@@ -220,6 +220,20 @@ impl RssWindow {
                 );
             },
         );
+        if names.is_empty() {
+            let p = ui.painter().clone();
+            winui::empty_state(
+                ui,
+                &p,
+                r(o, 22.0, 76.0, 230.0, 330.0).shrink(1.0),
+                crate::icons::EmptyIcon::Feeds,
+                // i18n: RSS feeds window: the title in the empty list of feeds
+                crate::i18n::mark("No feeds yet"),
+                crate::i18n::mark("Type a feed's address above and click Add feed."),
+                None,
+                "rss-feeds-empty",
+            );
+        }
         if ev.picked.is_some() {
             self.articles = Default::default();
         }
@@ -308,6 +322,38 @@ impl RssWindow {
                 );
             },
         );
+        if articles.is_empty() {
+            let (title, why) = match sel.map(|i| &store.feeds[i]) {
+                None => (
+                    // i18n: RSS feeds window: the title in the empty list of articles, no feed chosen
+                    crate::i18n::mark("No feed chosen"),
+                    // i18n: RSS feeds window: in the empty list of articles, under its title
+                    crate::i18n::mark("Choose a feed to see its articles."),
+                ),
+                Some(f) if f.fetched.is_none() => (
+                    crate::i18n::mark("Not fetched yet"),
+                    // i18n: RSS feeds window: in the empty list of articles of a feed not read yet
+                    crate::i18n::mark("Its articles show here once the feed is read."),
+                ),
+                Some(_) => (
+                    // i18n: RSS feeds window: the title in the empty list of articles of a feed that has none
+                    crate::i18n::mark("No articles"),
+                    // i18n: RSS feeds window: in the empty list of articles of a feed that has none
+                    crate::i18n::mark("This feed has no articles right now."),
+                ),
+            };
+            let p = ui.painter().clone();
+            winui::empty_state(
+                ui,
+                &p,
+                r(o, 264.0, 76.0, 476.0, 330.0).shrink(1.0),
+                crate::icons::EmptyIcon::Feeds,
+                title,
+                why,
+                None,
+                "rss-articles-empty",
+            );
+        }
         let picked = self.articles.selected.and_then(|i| articles.get(i));
         let can = picked.is_some_and(|a| !a.torrent.is_empty());
         let download = winui::button(
@@ -387,7 +433,7 @@ impl RssWindow {
         // How often feeds are fetched.
         // i18n: RSS feeds window, at the bottom: "Check feeds every [30] minutes"
         let every = crate::i18n::t("Check feeds every");
-        text(&p, o.x + 22.0, o.y + 482.0, every, winui::TEXT());
+        text(&p, o.x + 22.0, o.y + 481.0, every, winui::TEXT());
         let x = 22.0 + winui::text_width(&p, every).ceil() + 6.0;
         winui::edit_right(ui, r(o, x, 467.0, 44.0, 22.0), &mut self.minutes, true);
         self.minutes.retain(|c| c.is_ascii_digit());
@@ -638,7 +684,7 @@ impl RssWindow {
             winui::text(
                 &p,
                 o.x + 386.0,
-                o.y + 263.0,
+                o.y + 262.0,
                 // i18n: RSS feeds window, Download rules: shown in the empty Save to box
                 crate::i18n::t("(the Torrents category's folder)"),
                 winui::MUTED(),
@@ -698,7 +744,23 @@ impl RssWindow {
                 rule.feeds.push(id);
             }
         }
-        if rule.feeds.is_empty() {
+        // Turned off when its feeds were removed: said until a feed is ticked or it is on again.
+        if rule.enabled || !rule.feeds.is_empty() {
+            rule.feeds_gone = false;
+        }
+        if rule.feeds_gone {
+            winui::fit(
+                ui,
+                &p,
+                o.x + 380.0,
+                o.y + 356.0,
+                // i18n: RSS feeds window, Download rules: under the rule's feeds; the rule was turned off because every feed it watched was removed
+                crate::i18n::t("Off: the feeds it watched were removed."),
+                winui::MUTED(),
+                o.x + 740.0,
+                ("rss", 4),
+            );
+        } else if rule.feeds.is_empty() {
             winui::text(
                 &p,
                 o.x + 380.0,

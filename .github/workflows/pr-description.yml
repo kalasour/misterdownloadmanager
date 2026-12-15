@@ -1,0 +1,62 @@
+# A pull request's description and file list against what review kept asking for
+# (tools/ci/pr_body.py): a `Verified:` and a `Not verified:` line; ROADMAP.md moved for a change
+# users see, or a `Roadmap: none (<why>)` line; a changelog entry (a file in changes/) likewise,
+# as a warning; screenshots for a change people see on screen; an issue for an outside author's
+# new feature; no local private path in the description. A bot's pull request is skipped, except
+# MDM's own agents'.
+#
+# It runs at once on every pull request, forks included, without waiting for a maintainer to
+# approve the fork's runs: an outside contributor sees a red check, and what to fix, as soon as
+# the pull request opens. When an outside author's pull request changes what people see and
+# shows no screenshots, it also posts one comment that lists what to capture (edited on later
+# runs, never repeated), adds the `needs-screenshots` label and turns the pull request into a
+# draft; when the screenshots are there, the label comes off (tools/ci/pr_gate.py). The other
+# file checks (conflict markers, secrets, private paths, the changelog's form) need the pull
+# request's files and stay in pr-files.yml.
+#
+# Why this is safe on `pull_request_target`, which runs with a token that can write:
+#   * Nothing of the pull request is checked out or run. The checkout is this workflow's own
+#     commit (the base branch's), and only tools/ci and tools/release from it; never
+#     `ref: <the pull request's head>`.
+#   * The pull request reaches the job as data only: its description and file list through
+#     GitHub's API, its changelog entries (changes/*.md) as text through the contents API. The
+#     Python reads them with regular expressions; nothing is executed or written into a shell
+#     line (no `${{ github.event.pull_request.* }}` in any `run:`).
+#   * No secrets. The token is the workflow's own, with `contents: read` and
+#     `pull-requests: write` (one comment, one label, the draft), for this job only; checkout
+#     keeps no credentials.
+#   * The base branch's copy judges: a pull request can't loosen the check that judges it.
+name: PR description
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: pr-description-${{ github.event.pull_request.number }}
+  # A run that has started finishes its comment, label and draft; the newest event waits.
+  cancel-in-progress: false
+
+jobs:
+  description:
+    name: description, roadmap, changelog and screenshots
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # the base branch's checkers; the pull request's changes/*.md read as text
+      pull-requests: write # an outside author's pull request: one comment, a label, the draft
+    steps:
+      # The base branch's commit (this workflow's own), never the pull request's head.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tools/ci
+            tools/release
+
+      - name: Description and file list, through the API
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tools/ci/pr_gate.py --event "$GITHUB_EVENT_PATH" --apply

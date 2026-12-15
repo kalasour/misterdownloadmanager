@@ -37,8 +37,8 @@ expect: the toolbar, the categories, the download list, the progress window with
 connection, queues and the Scheduler. It is free, with no trial and no sign-up.
 
 IDM is the more mature product, refined over many years. MDM finished faster in [our
-benchmark](/benchmark.html): a 1 GiB file in 1.0 s against IDM 6.42's 5.5 s, on the same PC and
-the same test server. The [FAQ](/faq/mdm-vs-idm.html) sums up the other differences.
+benchmark](/benchmark.html): a 1 GiB file in 1.0 s against IDM 6.42's 5.5 s, both on one PC,
+downloading from a test server on that PC (a loopback test). The [FAQ](/faq/mdm-vs-idm.html) sums up the other differences.
 
 ## Choose before you add
 
@@ -52,3 +52,9 @@ unticked. A link already in your list goes under **Already in the list**, untick
 **Add to queue** adds the ticked links to the **Main download queue**, as the import always did,
 and **Start** starts the queue as well. An `.ef2` file still brings each download's referrer and
 cookies. See [Link grabber and archives](link-grabber.md).
+
+<!--@coming 0.6.0-->
+
+## Names and categories come over
+
+A list you import is read with its file names and categories.

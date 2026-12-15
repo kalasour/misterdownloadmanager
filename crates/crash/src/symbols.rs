@@ -7,17 +7,29 @@ use std::path::{Path, PathBuf};
 
 use crate::github::REPO;
 
-/// This build's system in the zip's name.
+/// This build's system and processor in the zip's name: one zip per download that has programs
+/// of its own (release.yml, the platform tools/installer/symbols.py is given). Windows 7's build
+/// (Rust's win7 targets, docs/windows-7.md) has programs of its own, so a zip of its own.
 pub fn platform() -> &'static str {
-    if cfg!(windows) {
-        "windows-x64"
-    } else if cfg!(target_os = "macos") {
-        // One zip per processor, as the .dmg (tools/installer/build-macos.sh).
-        if cfg!(target_arch = "aarch64") {
-            "macos-arm64"
+    let arm = cfg!(target_arch = "aarch64");
+    if cfg!(target_vendor = "win7") {
+        if cfg!(target_arch = "x86") {
+            "windows-win7-x86"
         } else {
-            "macos-x86_64"
+            "windows-win7-x64"
         }
+    } else if cfg!(windows) {
+        if arm {
+            "windows-arm64"
+        } else if cfg!(target_arch = "x86") {
+            "windows-x86"
+        } else {
+            "windows-x64"
+        }
+    } else if cfg!(target_os = "macos") {
+        if arm { "macos-arm64" } else { "macos-x86_64" }
+    } else if arm {
+        "linux-arm64"
     } else {
         "linux-x86_64"
     }

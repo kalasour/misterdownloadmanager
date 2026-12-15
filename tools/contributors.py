@@ -43,6 +43,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools" / "release"))
+import version as mdm_version  # noqa: E402  (tools/release/version.py: versions' order)
 REPO = "anefzaoui/misterdownloadmanager"
 MAINTAINER = "anefzaoui"
 API = "https://api.github.com"
@@ -161,8 +163,10 @@ def releases(repo: str = REPO) -> list[dict] | None:
     return sorted(out, key=lambda r: r["at"])
 
 
-def vparts(v: str) -> tuple[int, ...]:
-    return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
+def vparts(v: str) -> tuple:
+    """A version's order: SemVer's, as tools/release/version.py has it (a pre-release before its
+    release)."""
+    return mdm_version.sort_key(v)
 
 
 def window(rels: list[dict], tag: str) -> tuple[str, str]:
@@ -203,6 +207,35 @@ def avatar(url: str, size: int) -> str:
     return url + ("&" if "?" in url else "?") + f"s={size}"
 
 
+def maintainer(repo: str = REPO) -> dict | None:
+    """The maintainer as /contributors.html's first section shows them: name, photo, profile and
+    their own pull requests, issues and commits in the repository (GitHub's totals). None when
+    GitHub can't be read; the section then shows the links without the figures."""
+    try:
+        user, _ = _get(f"{API}/users/{MAINTAINER}")
+        counts: dict = {}
+        for key, kind in (("prs", "pr"), ("issues", "issue")):
+            q = urllib.parse.quote(f"repo:{repo} author:{MAINTAINER} is:{kind}")
+            data, _ = _get(f"{API}/search/issues?q={q}&per_page=1")
+            counts[key] = int(data.get("total_count", 0))
+        # Commits: with one commit a page, the last page's number is the total.
+        _, headers = _get(f"{API}/repos/{repo}/commits?author={MAINTAINER}&per_page=1")
+        m = re.search(r'[?&]page=(\d+)>;\s*rel="last"', headers.get("Link", "") or headers.get("link", ""))
+        counts["commits"] = int(m.group(1)) if m else 0
+        # The links on the GitHub profile, as GitHub lists them: social accounts, then the website.
+        accounts, _ = _get(f"{API}/users/{MAINTAINER}/social_accounts")
+        social = [(a.get("provider", ""), a.get("url", "")) for a in accounts if isinstance(a, dict) and a.get("url")]
+        if user.get("blog"):
+            blog = user["blog"] if "://" in user["blog"] else f"https://{user['blog']}"
+            social.append(("website", blog))
+    except Exception as e:  # noqa: BLE001  (the page is built without the figures)
+        log(f"the maintainer's figures couldn't be read: {e}")
+        return None
+    return {"login": MAINTAINER, "name": user.get("name") or MAINTAINER, "avatar": user.get("avatar_url", ""),
+            "profile": user.get("html_url") or f"https://github.com/{MAINTAINER}", "bio": (user.get("bio") or "").strip(),
+            "social": social, **counts}
+
+
 def everyone() -> list[dict] | None:
     ev = activity()
     return None if ev is None else tally(ev)
@@ -220,15 +253,28 @@ def for_release(tag: str, rels: list[dict] | None = None) -> list[dict] | None:
 
 # ---- Release notes --------------------------------------------------------------------------------
 
-def thanks_markdown(people: list[dict]) -> str:
+# At most this many avatars in a release's notes: each is about 160 characters, and GitHub refuses
+# notes over 125,000 (tools/release/notes.py); 0.6.0 thanked 972 people (165,019 characters).
+MAX_FACES = 100
+SITE = "https://misterdownloadmanager.com"
+
+
+def thanks_markdown(people: list[dict], tag: str = "") -> str:
     """The release notes' closing section: each person's avatar linked to their profile, then
-    their @-mentions (which notify them: wanted, it's a thank-you)."""
+    their @-mentions (which notify them: wanted, it's a thank-you). Past MAX_FACES people, the
+    @-mentions only (GitHub draws the mentioned people's avatars under the notes itself), and a
+    link to the website's news page, which shows every face."""
     if not people:
         return ""
+    names = ", ".join(f"@{p['login']}" for p in people)
+    lead = "The people who made this release possible with a pull request, an issue or a comment"
+    if len(people) > MAX_FACES:
+        news = f"{SITE}/news.html" + (f"#v{tag.lstrip('vV')}" if tag else "")
+        return (f"## Thanks to\n\n{lead}, all {len(people):,} of them (their faces are on "
+                f"[the website's news page]({news})):\n\n{names}\n")
     faces = " ".join(f'<a href="{p["profile"]}"><img src="{avatar(p["avatar"], 64)}" width="32" height="32" '
                      f'alt="@{p["login"]}"></a>' for p in people)
-    names = ", ".join(f"@{p['login']}" for p in people)
-    return f"## Thanks to\n\nThe people who made this release possible with a pull request, an issue or a comment:\n\n{faces}\n\n{names}\n"
+    return f"## Thanks to\n\n{lead}:\n\n{faces}\n\n{names}\n"
 
 
 # ---- README ---------------------------------------------------------------------------------------
@@ -311,7 +357,7 @@ def main() -> int:
     if a.cmd == "thanks":
         # Never fails the release: no people (or no GitHub) is simply no section.
         people = for_release(a.tag)
-        sys.stdout.write(thanks_markdown(people or []))
+        sys.stdout.write(thanks_markdown(people or [], a.tag))
         return 0
     ev = activity()
     if ev is None:

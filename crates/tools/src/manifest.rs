@@ -1,12 +1,14 @@
-//! An HLS stream's master playlist read the way yt-dlp's generic extractor reads it, for the
-//! browser's quality menu (the app's `videolookup.rs`): the qualities, sizes and subtitles
-//! `yt-dlp -J` lists for the stream, a second and more sooner (yt-dlp's start alone takes one).
-//! Only an optimisation: it takes only what it reads exactly as yt-dlp does, a master playlist of
-//! a whole video (VOD) whose every video variant says its resolution, without DRM, and anything
-//! else, or any doubt, is None: yt-dlp looks the stream up as before. The parity is checked
-//! against yt-dlp's own answers for the same playlists (`tests/fixtures/hls`, yt-dlp 2026.10.26).
+//! An HLS master playlist (`.m3u8`) or static DASH manifest (`.mpd`) read the way yt-dlp's
+//! generic extractor reads it, for the browser's quality menu (the app's `videolookup.rs`): the
+//! qualities, sizes and subtitles `yt-dlp -J` lists for the stream, a second and more sooner
+//! (yt-dlp's start alone takes one). Only an optimisation: it takes only what it reads exactly as
+//! yt-dlp does — an HLS master playlist of a whole video (VOD) whose every video variant says its
+//! resolution, without DRM, or a static single-period DASH manifest without DRM (`dash.rs`) — and
+//! anything else, or any doubt, is None: yt-dlp looks the stream up as before. The parity is
+//! checked against yt-dlp's own answers for the same manifests (`tests/fixtures/hls` and
+//! `tests/fixtures/dash`, yt-dlp 2026.10.26).
 //!
-//! What yt-dlp does there (`_parse_m3u8_formats_and_subtitles`, then the generic extractor's
+//! What yt-dlp does for HLS (`_parse_m3u8_formats_and_subtitles`, then the generic extractor's
 //! "Checking m3u8 live status"), mirrored here:
 //! - each `#EXT-X-MEDIA` audio rendition with a playlist of its own (`URI`) is a format of sound
 //!   alone, `<GROUP-ID>-<NAME>`, with no bitrate; a video rendition with its own (another camera)
@@ -22,11 +24,15 @@
 //!   when there is one, else the first variant), read only when it ends (`#EXT-X-ENDLIST`);
 //! - the title is the address's last part without its extension (`master` for `master.m3u8`), of
 //!   the address a redirect led to: yt-dlp looks that one up instead;
-//! - every format is an `mp4`, listed worst first, as yt-dlp sorts them.
+//! - every HLS format is an `mp4`, listed worst first, as yt-dlp sorts them.
 //!
-//! Reading it takes two requests ([`fetch`]), the master playlist and that first playlist, with
-//! the browser's context for the stream, within 5 s and 2 MB each. Neither a playlist nor its
-//! address is ever logged or written anywhere.
+//! Reading takes two requests for HLS (the master playlist and that first playlist) or one request
+//! for DASH ([`fetch`]), with the browser's context for the stream, within 5 s and 2 MB each.
+//! Neither a manifest nor its address is ever logged or written anywhere.
+
+mod dash;
+
+pub use dash::Dash;
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -35,7 +41,7 @@ use std::time::Duration;
 use url::Url;
 
 use crate::proc::FromBrowser;
-use crate::resolve::{Format, Video};
+use crate::resolve::{Format, Video, picture_rank, sound_rank};
 
 /// The most a playlist may hold, counted on the bytes as they come (not the size the server
 /// announces).
@@ -214,13 +220,17 @@ impl Master {
                 return None;
             }
         }
-        // Every picture has its height (no "MP4" line by type alone), and every playlist is on
-        // the master's own server: one request more, to the same place.
-        let home = origin(url);
+        // Every picture has its height (no "MP4" line by type alone), every playlist keeps the
+        // master's scheme (accepting cross-CDN variants on the same scheme without scheme downgrade;
+        // `Hops::get` strips credentials cross-origin), and a public master cannot point to a
+        // local or private-network address.
         if formats.is_empty()
             || formats.len() > MAX_FORMATS
             || formats.iter().any(|f| f.video() && f.height.is_none())
-            || formats.iter().any(|f| origin(&f.url) != home)
+            || formats.iter().any(|f| f.url.scheme() != url.scheme())
+            || formats
+                .iter()
+                .any(|f| crate::declared::local(&f.url) && !crate::declared::local(url))
         {
             return None;
         }
@@ -262,7 +272,8 @@ impl Master {
         }
         let mut sorted = self.formats.clone();
         sorted.sort_by(worse_first);
-        let ids = unique_ids(&sorted);
+        let id_exts: Vec<(&str, &str)> = sorted.iter().map(|f| (f.id.as_str(), "mp4")).collect();
+        let ids = unique_ids(&id_exts);
         let formats: Vec<Format> = sorted
             .iter()
             .zip(ids)
@@ -270,6 +281,7 @@ impl Master {
                 id,
                 ext: "mp4".into(),
                 height: f.height,
+                width: f.width,
                 fps: f.fps,
                 video: f.video(),
                 audio: f.audio(),
@@ -277,9 +289,16 @@ impl Master {
                     .tbr
                     .filter(|t| t.is_finite() && *t > 0.0)
                     .map(|t| crate::resolve::estimate(duration, t)),
+                // Its bitrate (a peak, often) times the length: about.
+                approx: true,
                 tbr: f.tbr,
                 // A variant of an HLS playlist: its pieces need ffmpeg to make one file (#569).
                 hls: true,
+                vcodec: f.vcodec.clone(),
+                acodec: f.acodec.clone(),
+                // SDR, as yt-dlp says of a picture of no HDR codec (the ones it reads as HDR
+                // are refused: `codecs`).
+                ..Default::default()
             })
             .collect();
         if !ties_are_harmless(&formats) {
@@ -293,6 +312,9 @@ impl Master {
             automatic: Vec::new(),
             language: None,
             direct: false,
+            needs_js_runtime: false,
+            page_titled: false,
+            picked: Vec::new(),
         })
     }
 }
@@ -589,45 +611,6 @@ fn origin(u: &Url) -> (String, Option<String>, Option<u16>) {
     )
 }
 
-/// yt-dlp's codec preferences (its format sorter's, best last here): where formats tie on
-/// everything before, the better codec sorts later.
-fn picture_rank(c: Option<&str>) -> u8 {
-    let Some(c) = c else { return 1 };
-    let any = |p: &[&str]| p.iter().any(|x| c.starts_with(x));
-    match c {
-        "none" => 0,
-        _ if any(&["av01", "av1"]) => 10,
-        _ if any(&["vp9.2", "vp09.02", "vp9.02", "vp09.2"]) => 9,
-        _ if any(&["vp9", "vp09"]) => 8,
-        _ if any(&["h265", "x265", "hv", "hev"]) => 7,
-        _ if any(&["h264", "x264", "avc"]) => 6,
-        _ if any(&["vp8", "vp08"]) => 5,
-        _ if any(&["mp4v", "h263"]) => 4,
-        _ if any(&["theora"]) => 3,
-        _ => 2,
-    }
-}
-
-fn sound_rank(c: Option<&str>) -> u8 {
-    let Some(c) = c else { return 1 };
-    let any = |p: &[&str]| p.iter().any(|x| c.starts_with(x));
-    match c {
-        "none" => 0,
-        _ if any(&["flac", "alac"]) => 13,
-        _ if any(&["wav", "aiff"]) => 12,
-        _ if any(&["opus"]) => 11,
-        _ if any(&["vorbis", "ogg"]) => 10,
-        _ if any(&["aac"]) => 9,
-        _ if any(&["m4", "mp4"]) => 8,
-        _ if any(&["mp3"]) => 7,
-        _ if any(&["ac4", "ac-4"]) => 6,
-        _ if any(&["ec3", "eac3", "ec-3", "eac-3", "e-ac-3", "e-ac3"]) => 5,
-        _ if any(&["ac3", "ac-3"]) => 4,
-        _ if any(&["dts"]) => 3,
-        _ => 2,
-    }
-}
-
 /// yt-dlp's order of a stream's formats, worst first (its format sorter's fields that tell them
 /// apart: picture or not, resolution, frame rate, codecs, bitrate, sound or not, ID). Ties left
 /// between formats that would make different choices are refused ([`ties_are_harmless`]).
@@ -657,25 +640,25 @@ fn worse_first(a: &Fmt, b: &Fmt) -> Ordering {
 }
 
 /// The formats' IDs made unique as yt-dlp makes them (`-0`, `-1`… after each of a repeated
-/// one; `f` before one that is a file type's name).
-fn unique_ids(formats: &[Fmt]) -> Vec<String> {
+/// one; `f` before one that is a file type's name other than its own `ext`).
+fn unique_ids(items: &[(&str, &str)]) -> Vec<String> {
     const TYPES: [&str; 17] = [
         "avi", "flv", "mkv", "mov", "mp4", "webm", "3gp", "aiff", "alac", "flac", "m4a", "mka",
         "mp3", "ogg", "opus", "wav", "mhtml",
     ];
     let mut seen: HashMap<&str, usize> = HashMap::new();
-    let count = |id: &str| formats.iter().filter(|f| f.id == id).count();
-    formats
+    let count = |id: &str| items.iter().filter(|(other, _)| *other == id).count();
+    items
         .iter()
-        .map(|f| {
-            let id = if count(&f.id) > 1 {
-                let n = seen.entry(&f.id).or_default();
+        .map(|&(raw_id, ext)| {
+            let id = if count(raw_id) > 1 {
+                let n = seen.entry(raw_id).or_default();
                 *n += 1;
-                format!("{}-{}", f.id, *n - 1)
+                format!("{raw_id}-{}", *n - 1)
             } else {
-                f.id.clone()
+                raw_id.to_owned()
             };
-            if id != "mp4" && TYPES.contains(&id.as_str()) {
+            if id != ext && TYPES.contains(&id.as_str()) {
                 format!("f{id}")
             } else {
                 id
@@ -748,46 +731,92 @@ async fn fetch_within(
 }
 
 async fn read(url: &str, from: &FromBrowser, opts: &mdm_engine::Options) -> Option<Video> {
-    // An address yt-dlp and MDM can only read alike: a playlist's on the web, as written.
+    enum Kind {
+        Hls,
+        Dash,
+    }
+    // An address yt-dlp and MDM can only read alike: a manifest's on the web, as written.
     let start = Url::parse(url).ok()?;
-    if !matches!(start.scheme(), "http" | "https")
-        || start.as_str() != url
-        || !plain_address(url)
-        || !start.path().ends_with(".m3u8")
-    {
+    if !matches!(start.scheme(), "http" | "https") || start.as_str() != url || !plain_address(url) {
         return None;
     }
+    let path = start.path().to_ascii_lowercase();
+    let kind = if path.ends_with(".m3u8") {
+        Kind::Hls
+    } else if path.ends_with(".mpd") {
+        Kind::Dash
+    } else {
+        return None;
+    };
     let mut opts = opts.clone();
     if let Some(agent) = from.user_agent.as_deref().filter(|a| !a.trim().is_empty()) {
         opts.user_agent = agent.to_owned();
     }
     let mut hops = Hops {
         origin: origin(&start),
+        public: !crate::declared::local(&start),
         credentials: true,
         from,
         opts: &opts,
     };
-    let (at, text) = hops.get(start).await?;
-    let master = Master::parse(&text, &at)?;
-    let (_, text) = hops.get(master.first().clone()).await?;
-    master.video(&text)
+    let (at, text, served_as) = hops.get(start).await?;
+    match kind {
+        Kind::Hls => {
+            let master = Master::parse(&text, &at)?;
+            let (_, text, _) = hops.get(master.first().clone()).await?;
+            master.video(&text)
+        }
+        // yt-dlp's generic extractor takes an answer of these types as the file itself, never
+        // as a manifest ("Don't check for DASH/mpd here").
+        Kind::Dash if served_as.as_deref().is_some_and(direct_type) => None,
+        Kind::Dash => Dash::parse(&text, &at),
+    }
+}
+
+/// Whether yt-dlp's generic extractor reads an answer of Content-Type `t` (lowercased) as a
+/// direct link, or an HLS playlist, before it looks at the text:
+/// `(audio|video|application(?=/(?:ogg$|(?:vnd\.apple\.|x-)?mpegurl)))/[^;\s]+`, matched from
+/// the start.
+fn direct_type(t: &str) -> bool {
+    let rest = if let Some(r) = t
+        .strip_prefix("audio/")
+        .or_else(|| t.strip_prefix("video/"))
+    {
+        r
+    } else if let Some(r) = t.strip_prefix("application/")
+        && (r == "ogg"
+            || ["mpegurl", "x-mpegurl", "vnd.apple.mpegurl"]
+                .iter()
+                .any(|p| r.starts_with(p)))
+    {
+        r
+    } else {
+        return false;
+    };
+    rest.chars()
+        .next()
+        .is_some_and(|c| c != ';' && !c.is_whitespace())
 }
 
 /// The requests for one stream, each redirect followed by hand.
 struct Hops<'a> {
     /// The stream's scheme, host and port.
     origin: (String, Option<String>, Option<u16>),
-    /// The browser's cookie and referrer still go: every hop so far was to the stream's origin.
-    /// Once one wasn't, never again, for this request or the next.
+    /// The stream is on the web: each request keeps to the rule for the addresses a page names
+    /// (`declared::local`).
+    public: bool,
+    /// The browser's cookie, referrer and origin still go: every hop so far was to the stream's
+    /// origin. Once one wasn't, never again, for this request or the next.
     credentials: bool,
     from: &'a FromBrowser,
     opts: &'a mdm_engine::Options,
 }
 
 impl Hops<'_> {
-    /// `url`'s text and the address it came from, after at most [`MAX_REDIRECTS`] redirects.
-    async fn get(&mut self, mut url: Url) -> Option<(Url, String)> {
-        use reqwest::header::{CONTENT_TYPE, COOKIE, LOCATION, REFERER};
+    /// `url`'s text, the address it came from, after at most [`MAX_REDIRECTS`] redirects, and the
+    /// Content-Type it came with (lowercased; none without one).
+    async fn get(&mut self, mut url: Url) -> Option<(Url, String, Option<String>)> {
+        use reqwest::header::{CONTENT_TYPE, COOKIE, LOCATION, ORIGIN, REFERER};
         let given = |s: &Option<String>| {
             s.as_deref()
                 .map(str::trim)
@@ -795,7 +824,9 @@ impl Hops<'_> {
                 .map(str::to_owned)
         };
         for _ in 0..=MAX_REDIRECTS {
-            if !matches!(url.scheme(), "http" | "https") {
+            if !matches!(url.scheme(), "http" | "https")
+                || (self.public && crate::declared::local(&url))
+            {
                 return None;
             }
             if origin(&url) != self.origin {
@@ -813,6 +844,10 @@ impl Hops<'_> {
                 if let Some(r) = given(&self.from.referer) {
                     req = req.header(REFERER, r);
                 }
+                // The page's Origin, as its player sent it (#900).
+                if let Some(o) = given(&self.from.origin) {
+                    req = req.header(ORIGIN, o);
+                }
             }
             let mut resp = req.send().await.ok()?;
             match resp.status().as_u16() {
@@ -821,14 +856,20 @@ impl Hops<'_> {
                     url = address_in(&url, to)?;
                 }
                 200 => {
+                    // One type at most: which of several yt-dlp reads isn't mirrored.
+                    if resp.headers().get_all(CONTENT_TYPE).iter().count() > 1 {
+                        return None;
+                    }
+                    let kind = match resp.headers().get(CONTENT_TYPE) {
+                        Some(t) => Some(t.to_str().ok()?.to_ascii_lowercase()),
+                        None => None,
+                    };
                     // UTF-8, as yt-dlp reads a playlist without another charset.
-                    if let Some(t) = resp.headers().get(CONTENT_TYPE) {
-                        let t = t.to_str().ok()?.to_ascii_lowercase();
-                        if let Some((_, charset)) = t.split_once("charset=")
-                            && !matches!(charset.trim(), "utf-8" | "utf8")
-                        {
-                            return None;
-                        }
+                    if let Some((_, charset)) =
+                        kind.as_deref().and_then(|t| t.split_once("charset="))
+                        && !matches!(charset.trim(), "utf-8" | "utf8")
+                    {
+                        return None;
                     }
                     let mut body = Vec::new();
                     while let Some(chunk) = resp.chunk().await.ok()? {
@@ -845,7 +886,7 @@ impl Hops<'_> {
                     {
                         return None;
                     }
-                    return Some((url, String::from_utf8(body).ok()?));
+                    return Some((url, String::from_utf8(body).ok()?, kind));
                 }
                 _ => return None,
             }
@@ -857,6 +898,15 @@ impl Hops<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `v` without its pictures' widths: the yt-dlp answers kept here were cut down to what
+    /// these tests compared before widths were read (`resolve::Format::width`).
+    fn widthless(mut v: Video) -> Video {
+        for f in &mut v.formats {
+            f.width = None;
+        }
+        v
+    }
     use crate::resolve::{choices, sub_choices};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::path::PathBuf;
@@ -951,9 +1001,11 @@ mod tests {
                 first,
                 "{case}: the length's playlist"
             );
-            let ours = master
-                .video(&fixture(case, "media.m3u8"))
-                .unwrap_or_else(|| panic!("{case}: no video"));
+            let ours = widthless(
+                master
+                    .video(&fixture(case, "media.m3u8"))
+                    .unwrap_or_else(|| panic!("{case}: no video")),
+            );
             let theirs = crate::resolve::parse(fixture(case, "ytdlp.json").as_bytes()).unwrap();
             let ids = |v: &Video| v.formats.iter().map(|f| f.id.clone()).collect::<Vec<_>>();
             assert_eq!(ids(&ours), ids(&theirs), "{case}: order");
@@ -961,6 +1013,7 @@ mod tests {
                 ours,
                 Video {
                     language: None,
+                    page_titled: false,
                     ..theirs.clone()
                 },
                 "{case}"
@@ -998,7 +1051,7 @@ mod tests {
         assert_eq!(v.title, "master");
         assert_eq!(v.duration, Some(20.0));
         let labels: Vec<String> = choices(&v, false).into_iter().map(|c| c.label).collect();
-        assert_eq!(labels, ["720p MP4", "360p MP4"]);
+        assert_eq!(labels, ["720p MP4 · H.264", "360p MP4 · H.264"]);
     }
 
     /// DRM, a live stream, a picture without its resolution, a playlist on another server, a
@@ -1049,24 +1102,26 @@ mod tests {
             "CODECS=\"mp4a.40.2\"",
         );
         assert!(read(&sound, MEDIA).is_some());
-        // A variant on another server, scheme or port.
-        for other in [
-            "https://other.test/v/v360.m3u8",
-            "http://cdn.test/v/v360.m3u8",
-            "https://cdn.test:8443/v/v360.m3u8",
-        ] {
-            assert!(
-                read(&MASTER.replace("v360.m3u8", other), MEDIA).is_none(),
-                "{other}"
-            );
-        }
+        // A variant downgrading from https to http is rejected; cross-CDN same-scheme variants are
+        // allowed (`Hops::get` strips credentials cross-origin).
         assert!(
             read(
-                &MASTER.replace("v360.m3u8", "https://cdn.test/w/v360.m3u8"),
+                &MASTER.replace("v360.m3u8", "http://cdn.test/v/v360.m3u8"),
                 MEDIA
             )
-            .is_some()
+            .is_none(),
+            "http downgrade"
         );
+        for ok_cross in [
+            "https://other.test/v/v360.m3u8",
+            "https://cdn.test:8443/v/v360.m3u8",
+            "https://cdn.test/w/v360.m3u8",
+        ] {
+            assert!(
+                read(&MASTER.replace("v360.m3u8", ok_cross), MEDIA).is_some(),
+                "{ok_cross}"
+            );
+        }
         // Another camera's picture.
         assert!(
             read(
@@ -1142,24 +1197,26 @@ mod tests {
     /// than any real line), and a line just under the cap is read in linear time.
     #[test]
     fn crafted_attribute_lines_cost_no_square() {
-        let t = std::time::Instant::now();
-        for line in [
-            format!("#EXT-X-KEY:{}", "A".repeat(MAX_BYTES)),
-            format!("#EXT-X-KEY:{}", "A=\"".repeat(MAX_BYTES / 3)),
-            format!("#EXT-X-KEY:{}", "A".repeat(MAX_ATTRIBUTE_LINE - 20)),
-            format!(
-                "#EXT-X-KEY:METHOD=AES-128,{}",
-                "B".repeat(MAX_ATTRIBUTE_LINE - 40)
-            ),
-        ] {
-            let _ = attributes(&line);
-        }
-        assert!(
-            t.elapsed() < std::time::Duration::from_secs(1),
-            "{:?}",
-            t.elapsed()
-        );
+        // Longer than any real line: refused from its length alone.
         assert!(attributes(&format!("#EXT-X-KEY:{}", "A".repeat(MAX_BYTES))).is_none());
+        assert!(attributes(&format!("#EXT-X-KEY:{}", "A=\"".repeat(MAX_BYTES / 3))).is_none());
+        // Under the cap: a line 16 times as long costs about as much as 16 short lines (a square:
+        // 16 times as much), on any machine.
+        let crafted = |n: usize| {
+            [
+                format!("#EXT-X-KEY:{}", "A".repeat(n)),
+                format!("#EXT-X-KEY:{}", "A=\"".repeat(n / 3)),
+                format!("#EXT-X-KEY:METHOD=AES-128,{}", "B".repeat(n)),
+            ]
+        };
+        let small = (MAX_ATTRIBUTE_LINE - 40) / mdm_labserver::growth::SCALE;
+        mdm_labserver::growth::assert_linear(small, crafted, |lines| {
+            for _ in 0..20 {
+                for line in &lines {
+                    std::hint::black_box(attributes(line));
+                }
+            }
+        });
         // The run's skip changes nothing: a key after a failed run is still found.
         let a = attributes("#EXT-X-KEY:AAAA BBB-9 METHOD=NONE").unwrap();
         assert_eq!(a.get("METHOD").map(String::as_str), Some("NONE"));
@@ -1312,23 +1369,29 @@ mod tests {
         }
     }
 
-    /// An answer: status, headers, body, sent after `wait`; `length`: with a Content-Length
-    /// (else the body ends with the connection).
+    /// An answer: status, headers, body; `length`: with a Content-Length (else the body ends
+    /// with the connection). `held`: never sent while the client waits for it: the request is
+    /// held until the client hangs up (or [`HELD`]).
     struct Answer {
         status: u16,
         headers: Vec<(&'static str, String)>,
         body: Vec<u8>,
-        wait: Duration,
         length: bool,
+        held: bool,
     }
+
+    /// The most a held request is held: a deadlock breaker for a client that never hangs up,
+    /// longer than any other budget a test gives; also the budget of a test that checks
+    /// something other than time.
+    const HELD: Duration = Duration::from_secs(30);
 
     fn ok(body: &str) -> Answer {
         Answer {
             status: 200,
             headers: vec![("Content-Type", "application/vnd.apple.mpegurl".into())],
             body: body.as_bytes().to_vec(),
-            wait: Duration::ZERO,
             length: true,
+            held: false,
         }
     }
 
@@ -1337,8 +1400,8 @@ mod tests {
             status: 302,
             headers: vec![("Location", to.to_owned())],
             body: Vec::new(),
-            wait: Duration::ZERO,
             length: true,
+            held: false,
         }
     }
 
@@ -1386,7 +1449,11 @@ mod tests {
                             headers,
                         });
                         let a = route(&path);
-                        std::thread::sleep(a.wait);
+                        if a.held {
+                            // Until the client hangs up: it reads nothing more of this.
+                            let _ = stream.set_read_timeout(Some(HELD));
+                            let _ = reader.read_to_end(&mut Vec::new());
+                        }
                         let mut head = format!("HTTP/1.1 {} X\r\nConnection: close\r\n", a.status);
                         for (n, v) in &a.headers {
                             head.push_str(&format!("{n}: {v}\r\n"));
@@ -1423,7 +1490,9 @@ mod tests {
 
     fn browser() -> FromBrowser {
         FromBrowser {
+            private: false,
             referer: Some("https://videos.test/watch".into()),
+            origin: Some("https://videos.test".into()),
             user_agent: Some("UA/1".into()),
             cookies: Some("sid=secret".into()),
             jar: vec![mdm_ipc::BrowserCookie {
@@ -1432,6 +1501,8 @@ mod tests {
                 domain: "127.0.0.1".into(),
                 ..Default::default()
             }],
+            google: None,
+            agent: Default::default(),
         }
     }
 
@@ -1442,7 +1513,8 @@ mod tests {
     }
 
     /// The stream as the browser asked for it: its cookie header (never the jar), its page as
-    /// the referrer, its User-Agent, on both requests to the stream's server.
+    /// the referrer, its player's Origin (#900), its User-Agent, on both requests to the
+    /// stream's server.
     #[test]
     fn the_stream_is_asked_for_as_the_browser_did() {
         let s = Server::start(Arc::new(|path: &str| match path {
@@ -1463,10 +1535,12 @@ mod tests {
         for r in &seen {
             assert_eq!(r.header("cookie"), Some("sid=secret"));
             assert_eq!(r.header("referer"), Some("https://videos.test/watch"));
+            assert_eq!(r.header("origin"), Some("https://videos.test"));
             assert_eq!(r.header("user-agent"), Some("UA/1"));
         }
-        // Not a playlist's address: not even asked.
-        assert!(fetch_now(&s.url("/v/master.mpd"), BUDGET).is_none());
+        // Not a manifest's address: not even asked.
+        assert!(fetch_now(&s.url("/v/video.xml"), BUDGET).is_none());
+        assert!(fetch_now(&s.url("/v/video.mp4"), BUDGET).is_none());
         assert_eq!(s.seen().len(), 2);
     }
 
@@ -1492,12 +1566,13 @@ mod tests {
                 ..ok("")
             },
         }));
-        let v = fetch_now(&first.url("/r/start.m3u8"), BUDGET).unwrap();
+        let v = widthless(fetch_now(&first.url("/r/start.m3u8"), BUDGET).unwrap());
         let theirs = crate::resolve::parse(fixture("redirect", "ytdlp.json").as_bytes()).unwrap();
         assert_eq!(
             v,
             Video {
                 language: None,
+                page_titled: false,
                 ..theirs
             }
         );
@@ -1511,6 +1586,7 @@ mod tests {
         for r in &elsewhere {
             assert_eq!(r.header("cookie"), None, "{}", r.path);
             assert_eq!(r.header("referer"), None, "{}", r.path);
+            assert_eq!(r.header("origin"), None, "{}", r.path);
             assert_eq!(r.header("user-agent"), Some("UA/1"));
         }
         // Back to the stream's server after another: still none.
@@ -1555,6 +1631,91 @@ mod tests {
         assert_eq!(looping.seen().len(), 6);
     }
 
+    /// How long the stream's first request takes to be answered in [`fetch_paused`]: well
+    /// within the budget.
+    const FIRST: Duration = Duration::from_millis(1500);
+
+    /// [`fetch`] (within [`BUDGET`]) on Tokio's paused clock, where only the time the test gives
+    /// passes, however fast or busy the machine is: building each request's client, reading its
+    /// answer and waiting for a CPU take none of it. The stream's first request is answered
+    /// after `first` of that clock, its second after `second` (`None`: held by the server until
+    /// the client hangs up). What the fetch read, and how much of that clock it took.
+    fn fetch_paused(first: Duration, second: Option<Duration>) -> (Option<Video>, Duration) {
+        use std::sync::mpsc;
+        let (arrived, arrivals) = mpsc::channel::<String>();
+        let (go, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let held = second.is_none();
+        let s = Server::start(Arc::new(move |path: &str| {
+            let _ = arrived.send(path.to_owned());
+            // Each answer waits for the test to let it go (or HELD, a deadlock breaker).
+            let answer = |a: Answer| {
+                let _ = gate.lock().unwrap().recv_timeout(HELD);
+                a
+            };
+            match path {
+                "/master.m3u8" => answer(ok(MASTER)),
+                "/v720.m3u8" if held => Answer {
+                    held: true,
+                    ..ok(MEDIA)
+                },
+                "/v720.m3u8" => answer(ok(MEDIA)),
+                _ => Answer {
+                    status: 404,
+                    ..ok("")
+                },
+            }
+        }));
+        // The test waits for the server's next request on a thread of its own: while it does,
+        // the paused clock stays where it is (Tokio moves it on to the next timer only when
+        // nothing is left to run and no such thread runs).
+        async fn next(arrivals: mpsc::Receiver<String>) -> (mpsc::Receiver<String>, String) {
+            tokio::task::spawn_blocking(move || {
+                let path = arrivals
+                    .recv_timeout(HELD)
+                    .expect("the stream's next request");
+                (arrivals, path)
+            })
+            .await
+            .unwrap()
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let opts = crate::net(mdm_engine::Proxy::None);
+        let url = s.url("/master.m3u8");
+        rt.block_on(async {
+            let start = tokio::time::Instant::now();
+            let (done, ended) = mpsc::channel::<()>();
+            let reading = async {
+                let got = fetch(&url, &browser(), &opts).await;
+                let _ = done.send(());
+                got
+            };
+            let server = async {
+                let (arrivals, path) = next(arrivals).await;
+                assert_eq!(path, "/master.m3u8");
+                tokio::time::advance(first).await;
+                go.send(()).unwrap();
+                let (_, path) = next(arrivals).await;
+                assert_eq!(path, "/v720.m3u8");
+                if let Some(second) = second {
+                    tokio::time::advance(second).await;
+                    go.send(()).unwrap();
+                    // No more time passes until the fetch has read the answer.
+                    tokio::task::spawn_blocking(move || ended.recv_timeout(HELD))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                }
+            };
+            let (got, ()) = tokio::join!(reading, server);
+            (got, start.elapsed())
+        })
+    }
+
     /// More than 2 MB, counted as it comes (with no Content-Length to go by), and 5 s for both
     /// requests together, are too much: nothing then.
     #[test]
@@ -1578,31 +1739,320 @@ mod tests {
                 ..ok(&padded(MAX_BYTES + 1))
             },
             "/v720.m3u8" => ok(MEDIA),
-            "/slow/master.m3u8" => Answer {
-                wait: Duration::from_millis(250),
-                ..ok(MASTER)
+            _ => Answer {
+                status: 404,
+                ..ok("")
             },
-            "/slow/v720.m3u8" => Answer {
-                wait: Duration::from_millis(250),
-                ..ok(MEDIA)
+        }));
+        // The sizes, with all the time they may need (a busy machine reads 2 MB slowly).
+        assert!(
+            fetch_now(&s.url("/small.m3u8"), HELD).is_some(),
+            "under 2 MB"
+        );
+        assert!(fetch_now(&s.url("/big.m3u8"), HELD).is_none(), "over 2 MB");
+        // The times, on the paused clock: the budget as the fetch applies it, never the
+        // machine's speed. Slow requests within the budget, to its last millisecond: the stream.
+        let (got, took) = fetch_paused(FIRST, Some(BUDGET - FIRST - Duration::from_millis(1)));
+        assert!(got.is_some(), "{took:?}");
+        // The budget counts both requests together: the second, held by the server until the
+        // client hangs up, is given what the first left of it, not a budget of its own. Given
+        // its own, the fetch would take the first's time and a whole budget more.
+        let (got, took) = fetch_paused(FIRST, None);
+        assert!(got.is_none());
+        assert!(took >= BUDGET, "{took:?}");
+        assert!(took < FIRST + BUDGET, "a budget for each request: {took:?}");
+    }
+
+    #[test]
+    fn subtitle_renditions_in_master_manifest_become_video_subtitles() {
+        let master = concat!(
+            "#EXTM3U\n",
+            "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"Turkish\",LANGUAGE=\"tr\",URI=\"sub_tr.m3u8\"\n",
+            "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"English\",LANGUAGE=\"en\",URI=\"sub_en.m3u8\"\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,CODECS=\"avc1.4d401f,mp4a.40.2\",SUBTITLES=\"subs\"\n",
+            "v720.m3u8\n",
+        );
+        let url = Url::parse("https://cdn.test/v/master.m3u8").unwrap();
+        let parsed = Master::parse(master, &url).unwrap();
+        let video = parsed
+            .video("#EXTM3U\n#EXTINF:20.0,\nseg0.ts\n#EXT-X-ENDLIST\n")
+            .unwrap();
+        assert_eq!(
+            video
+                .subtitles
+                .iter()
+                .map(|t| t.code.as_str())
+                .collect::<Vec<_>>(),
+            ["en", "tr"]
+        );
+    }
+
+    #[test]
+    fn cross_cdn_hls_strips_cookies_and_credentials() {
+        let cdn = Server::start(Arc::new(|path: &str| match path {
+            "/v/first.m3u8" => ok(MEDIA),
+            _ => Answer {
+                status: 404,
+                ..ok("")
+            },
+        }));
+        let variant_url = cdn.url("/v/first.m3u8");
+        let master_body = format!(
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,CODECS=\"avc1.4d401f,mp4a.40.2\"\n{variant_url}\n"
+        );
+        let origin_srv = Server::start(Arc::new(move |path: &str| match path {
+            "/master.m3u8" => ok(&master_body),
+            _ => Answer {
+                status: 404,
+                ..ok("")
+            },
+        }));
+        let v = fetch_now(&origin_srv.url("/master.m3u8"), BUDGET).unwrap();
+        assert_eq!(v.duration, Some(20.0));
+        assert_eq!(origin_srv.seen()[0].header("cookie"), Some("sid=secret"));
+        let cdn_seen = cdn.seen();
+        assert_eq!(cdn_seen.len(), 1);
+        assert_eq!(cdn_seen[0].header("cookie"), None);
+        assert_eq!(cdn_seen[0].header("referer"), None);
+        assert_eq!(cdn_seen[0].header("origin"), None);
+    }
+
+    /// Every request of a stream keeps to the addresses a page may name (`declared::local`).
+    #[test]
+    fn every_request_keeps_to_the_page_rule() {
+        let s = Server::start(Arc::new(|_: &str| ok(MEDIA)));
+        let local = Url::parse(&s.url("/v/v720.m3u8")).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let opts = crate::net(mdm_engine::Proxy::None);
+        let from = browser();
+        let mut hops = Hops {
+            origin: origin(&Url::parse("https://videos.example/master.m3u8").unwrap()),
+            public: true,
+            credentials: true,
+            from: &from,
+            opts: &opts,
+        };
+        assert!(rt.block_on(hops.get(local.clone())).is_none());
+        assert!(s.seen().is_empty(), "not asked");
+        // A stream on this computer may go on to it.
+        let mut hops = Hops {
+            origin: origin(&local),
+            public: false,
+            credentials: true,
+            from: &from,
+            opts: &opts,
+        };
+        assert!(rt.block_on(hops.get(local)).is_some());
+        assert_eq!(s.seen().len(), 1);
+    }
+
+    #[test]
+    fn cross_cdn_hls_rejects_local_variants_from_public_master() {
+        let public_master = Url::parse("https://videos.example/master.m3u8").unwrap();
+        let cross_cdn = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,CODECS=\"avc1.4d401f,mp4a.40.2\"\nhttps://cdn.other.example/720.m3u8\n";
+        assert!(Master::parse(cross_cdn, &public_master).is_some());
+
+        for bad in [
+            "https://127.0.0.1:8080/v.m3u8",
+            "https://localhost/v.m3u8",
+            "https://192.168.1.5/v.m3u8",
+            "https://[::1]/v.m3u8",
+            "https://169.254.169.254/v.m3u8",
+            "https://0.0.0.0/v.m3u8",
+        ] {
+            let body = format!(
+                "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,CODECS=\"avc1.4d401f,mp4a.40.2\"\n{bad}\n"
+            );
+            assert!(
+                Master::parse(&body, &public_master).is_none(),
+                "public master must reject local variant {bad}"
+            );
+        }
+
+        // A local master playlist may still point to a local variant.
+        let local_master = Url::parse("http://127.0.0.1:8080/master.m3u8").unwrap();
+        let local_body = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,CODECS=\"avc1.4d401f,mp4a.40.2\"\nhttp://localhost:9000/720.m3u8\n";
+        assert!(Master::parse(local_body, &local_master).is_some());
+    }
+
+    fn dash_fixture(case: &str, file: &str) -> String {
+        let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/dash")
+            .join(case)
+            .join(file);
+        std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    }
+
+    fn dash_ok(body: &str) -> Answer {
+        Answer {
+            status: 200,
+            headers: vec![("Content-Type", "application/dash+xml".into())],
+            body: body.as_bytes().to_vec(),
+            length: true,
+            held: false,
+        }
+    }
+
+    #[test]
+    fn dash_stream_is_asked_for_in_one_request_as_the_browser_did() {
+        let mpd = dash_fixture("basic", "manifest.mpd");
+        let s = Server::start(Arc::new(move |path: &str| match path {
+            "/v/basic.mpd" => dash_ok(&mpd),
+            _ => Answer {
+                status: 404,
+                ..ok("")
+            },
+        }));
+        let v = fetch_now(&s.url("/v/basic.mpd"), BUDGET).unwrap();
+        let theirs = crate::resolve::parse(dash_fixture("basic", "ytdlp.json").as_bytes()).unwrap();
+        assert_eq!(
+            v,
+            Video {
+                page_titled: false,
+                ..theirs
+            }
+        );
+        let seen = s.seen();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].path, "/v/basic.mpd");
+        assert_eq!(seen[0].header("cookie"), Some("sid=secret"));
+        assert_eq!(seen[0].header("referer"), Some("https://videos.test/watch"));
+        assert_eq!(seen[0].header("origin"), Some("https://videos.test"));
+        assert_eq!(seen[0].header("user-agent"), Some("UA/1"));
+    }
+
+    #[test]
+    fn dash_redirect_elsewhere_carries_no_cookie_and_uses_final_title() {
+        let mpd = dash_fixture("redirect", "manifest.mpd");
+        let target_srv = Server::start(Arc::new(move |path: &str| match path {
+            "/basic.mpd" => dash_ok(&mpd),
+            _ => Answer {
+                status: 404,
+                ..ok("")
+            },
+        }));
+        let to = target_srv.url("/basic.mpd");
+        let origin_srv = Server::start(Arc::new(move |path: &str| match path {
+            "/redirect/start.mpd" => moved(&to),
+            _ => Answer {
+                status: 404,
+                ..ok("")
+            },
+        }));
+        let v = fetch_now(&origin_srv.url("/redirect/start.mpd"), BUDGET).unwrap();
+        let theirs =
+            crate::resolve::parse(dash_fixture("redirect", "ytdlp.json").as_bytes()).unwrap();
+        assert_eq!(
+            v,
+            Video {
+                page_titled: false,
+                ..theirs
+            }
+        );
+        assert_eq!(origin_srv.seen()[0].header("cookie"), Some("sid=secret"));
+        let target_seen = target_srv.seen();
+        assert_eq!(target_seen.len(), 1);
+        assert_eq!(target_seen[0].header("cookie"), None);
+        assert_eq!(target_seen[0].header("referer"), None);
+        assert_eq!(target_seen[0].header("origin"), None);
+        assert_eq!(target_seen[0].header("user-agent"), Some("UA/1"));
+    }
+
+    #[test]
+    fn dash_too_big_or_too_slow_is_nothing() {
+        let base = dash_fixture("basic", "manifest.mpd");
+        fn padded(base: &str, size: usize) -> String {
+            let mut pad = String::new();
+            while base.len() + pad.len() < size {
+                pad.push_str("<!-- xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx -->\n");
+            }
+            base.replace("</MPD>", &format!("{pad}</MPD>"))
+        }
+        let s = Server::start(Arc::new(move |path: &str| match path {
+            "/small.mpd" => Answer {
+                length: false,
+                ..dash_ok(&padded(&base, MAX_BYTES - 1000))
+            },
+            "/big.mpd" => Answer {
+                length: false,
+                ..dash_ok(&padded(&base, MAX_BYTES + 1))
+            },
+            "/slow.mpd" => Answer {
+                held: true,
+                ..dash_ok(&base)
             },
             _ => Answer {
                 status: 404,
                 ..ok("")
             },
         }));
-        assert!(
-            fetch_now(&s.url("/small.m3u8"), BUDGET).is_some(),
-            "under 2 MB"
-        );
-        assert!(
-            fetch_now(&s.url("/big.m3u8"), BUDGET).is_none(),
-            "over 2 MB"
-        );
-        // Each request alone fits in 400 ms; both don't.
-        assert!(fetch_now(&s.url("/slow/master.m3u8"), Duration::from_millis(1000)).is_some());
-        let at = std::time::Instant::now();
-        assert!(fetch_now(&s.url("/slow/master.m3u8"), Duration::from_millis(400)).is_none());
-        assert!(at.elapsed() < Duration::from_millis(900));
+        assert!(fetch_now(&s.url("/small.mpd"), HELD).is_some());
+        assert!(fetch_now(&s.url("/big.mpd"), HELD).is_none());
+        assert!(fetch_now(&s.url("/slow.mpd"), Duration::from_millis(50)).is_none());
+    }
+
+    /// The types yt-dlp's generic extractor takes for a direct link before reading the text.
+    #[test]
+    fn direct_types_are_yt_dlps() {
+        for t in [
+            "video/vnd.mpeg.dash.mpd",
+            "video/mp4",
+            "audio/mp4; codecs=mp4a",
+            "application/ogg",
+            "application/vnd.apple.mpegurl",
+            "application/x-mpegurl",
+            "application/mpegurl",
+        ] {
+            assert!(direct_type(t), "{t}");
+        }
+        for t in [
+            "application/dash+xml",
+            "application/dash+xml; charset=utf-8",
+            "application/xml",
+            "text/xml",
+            "application/octet-stream",
+            "application/ogg; x=1",
+            "video/",
+            "video/;x",
+            "",
+        ] {
+            assert!(!direct_type(t), "{t}");
+        }
+    }
+
+    /// A manifest served as a video or a sound is a file to yt-dlp, not a manifest: left to it.
+    /// Served as XML, as a manifest, as anything else or as nothing, it is read.
+    #[test]
+    fn dash_served_as_a_video_is_left_to_yt_dlp() {
+        let mpd = dash_fixture("basic", "manifest.mpd");
+        let s = Server::start(Arc::new(move |path: &str| {
+            let kinds: &[&str] = match path {
+                "/v/video.mpd" => &["video/vnd.mpeg.dash.mpd"],
+                "/v/sound.mpd" => &["audio/mp4"],
+                "/v/two.mpd" => &["application/dash+xml", "application/xml"],
+                "/v/xml.mpd" => &["text/xml; charset=utf-8"],
+                "/v/bytes.mpd" => &["application/octet-stream"],
+                "/v/none.mpd" => &[],
+                _ => {
+                    return Answer {
+                        status: 404,
+                        ..ok("")
+                    };
+                }
+            };
+            Answer {
+                headers: kinds
+                    .iter()
+                    .map(|k| ("Content-Type", (*k).to_owned()))
+                    .collect(),
+                ..dash_ok(&mpd)
+            }
+        }));
+        for path in ["/v/video.mpd", "/v/sound.mpd", "/v/two.mpd"] {
+            assert!(fetch_now(&s.url(path), HELD).is_none(), "{path}");
+        }
+        for path in ["/v/xml.mpd", "/v/bytes.mpd", "/v/none.mpd"] {
+            assert!(fetch_now(&s.url(path), HELD).is_some(), "{path}");
+        }
     }
 }

@@ -18,7 +18,7 @@ const SIZE: f32 = 56.0;
 pub type Dropped = String;
 
 pub enum Event {
-    /// Something to download (an address, or a .torrent file's path).
+    /// Something to download (an address, or a dropped file's path: a .torrent, a .url).
     Drop(Dropped),
     /// Double-click: the main window.
     ShowMain,
@@ -113,7 +113,8 @@ impl DropTarget {
             .into_iter()
             .map(Event::Drop)
             .collect();
-        // Off-screen test copies: MDM_TEST_DROP=<link> is dropped on the box once, through its
+        // Off-screen test copies: MDM_TEST_DROP=<link> (or `files:<path>|<path>`, files as
+        // Explorer drags them, #2684) is dropped on the box once, through its
         // OLE drop target, as a browser drops one (#208's checks: it still takes links as a
         // popup window). Taken at the next poll, as a real drop is.
         #[cfg(windows)]
@@ -138,25 +139,11 @@ impl DropTarget {
         ctx.show_viewport_immediate(vid, builder, |ui, _| {
             // Styled in its own pass, before anything is drawn in it.
             styled = crate::chrome::style_popup(TITLE, crate::chrome::PopupLook::Floating);
+            crate::winui::name_window(ui, TITLE);
             let rect = ui.max_rect();
             let p = ui.painter();
-            let (fill, edge) = if over {
-                (
-                    // Something dragged over it: the shared highlight and accent, in the mode.
-                    crate::winui::highlight_fill(crate::winui::State::Hot, crate::theme::colors())
-                        .unwrap_or(crate::winui::BG()),
-                    crate::winui::accent(),
-                )
-            } else {
-                (crate::winui::BG(), crate::theme::colors().drop_edge)
-            };
-            p.rect_filled(rect, 0.0, fill);
-            p.rect_stroke(
-                rect,
-                0.0,
-                egui::Stroke::new(1.0, edge),
-                egui::StrokeKind::Inside,
-            );
+            // Something dragged over it: the shared highlight and accent, in the mode.
+            crate::chrome::floating_frame(p, rect, over);
             egui::Image::new(icon.clone()).paint_at(
                 ui,
                 egui::Rect::from_center_size(rect.center(), vec2(40.0, 40.0)),

@@ -43,7 +43,7 @@ The **Q** column now shows a queue icon for each of them.
 
 Back on the **Schedule** tab:
 
-- Tick **Turn off computer when done** and choose **Shut down**, **Sleep** or **Hibernate**. MDM shows a 30-second countdown first, so you can still cancel if you're at the computer.
+- Tick **Turn off computer when done** and choose **Shut down**, **Sleep** or **Hibernate**. MDM waits until no download is running or finishing any more (the ones outside the queue too), then shows a 30-second countdown, so you can still cancel if you're at the computer.
 - Or tick **Exit Mister Download Manager when done**.
 
 ![The Scheduler's choices for when the queue is done, Turn off computer when done among them](images/help/overnight-done.webp)
@@ -53,7 +53,7 @@ Back on the **Schedule** tab:
 
 1. Click **Apply**, then **Close**.
 2. Leave MDM running. Closing the main window is fine: MDM keeps going in the tray. Don't use **Tasks → Exit**.
-3. Make sure the computer doesn't go to sleep before the start time.
+3. Make sure the computer doesn't go to sleep before the start time. Once the downloads are running, MDM keeps the computer from going to sleep by itself until they're done; the screen still turns off as usual.
 
 At the start time the queue starts on its own. In the morning, the finished files are under **Finished** in the categories.
 

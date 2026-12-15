@@ -3,7 +3,7 @@
 //! generated multi-file torrent, and a tracker that hands them to whoever announces. Writes
 //! `<out>/Open Movie Night.torrent`, then seeds until stopped.
 //!
-//!   cargo run --release -p mdm-torrent --example swarm -- target/swarm [size MB] [seeders] [port] [lsd|-] [piece KB]
+//!   cargo run --release -p mdm-torrent --example swarm -- target/swarm [size MB] [seeders] [port] [lsd|-] [piece KB] [files]
 //!
 //! The app leaves out trackers on this computer (#40), so for the app add `lsd`: the seeders
 //! then answer Local Service Discovery, and the app finds them that way (Torrent settings'
@@ -12,6 +12,17 @@
 //! LSD names (so Windows Firewall asks about this program once). Pieces are 1 MiB unless
 //! `piece KB` says otherwise (smaller ones make the list's progress, counted in whole pieces,
 //! finer for measuring speeds). Two swarms of different sizes are two different torrents.
+//! `files` (in a folder of its own): that many small files (1 to 300 bytes, in 40 folders)
+//! instead of the five, for a torrent of thousands of files.
+//!
+//! Two variables for the torrent features' tests: `MDM_SWARM_ENCRYPTION` (`off`, `prefer` or
+//! `require`; default prefer) is the seeders' protocol encryption (#2654), and
+//! `MDM_SWARM_WEB_SEEDS` (addresses, comma-separated) the torrent's web seeds (#2155, its
+//! `url-list`): `mdm-labserver --files <out>/data` serves the files for one at
+//! `http://127.0.0.1:8090/files/`. A third, `MDM_SWARM_OWN_ADDRESSES=1` (without `lsd`), puts
+//! each seeder on a loopback address of its own (127.0.0.1, 127.0.0.2, ...): the app counts
+//! other seeds by address (discussion #2746), so seeders sharing 127.0.0.1 count once. Windows
+//! and Linux answer on all of 127.0.0.0/8; macOS only on the addresses given to its `lo0`.
 
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -35,12 +46,17 @@ async fn main() {
         .get(5)
         .and_then(|a| a.parse::<u32>().ok())
         .map_or(1 << 20, |kb| kb.max(16) << 10);
+    let many: usize = args.get(6).and_then(|a| a.parse().ok()).unwrap_or(0);
 
     let data = out.join("data").join(NAME);
-    make_files(&data, total);
+    if many > 0 {
+        make_many(&data, many);
+    } else {
+        make_files(&data, total);
+    }
     let tracker = format!("http://127.0.0.1:{port}/announce");
     let spawner = librqbit::spawn_utils::BlockingSpawner::new(4);
-    let made = librqbit::create_torrent(
+    let mut made = librqbit::create_torrent(
         &data,
         librqbit::CreateTorrentOptions {
             name: Some(NAME),
@@ -51,6 +67,19 @@ async fn main() {
     )
     .await
     .expect("torrent made");
+    made.meta.url_list = std::env::var("MDM_SWARM_WEB_SEEDS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let encryption = match std::env::var("MDM_SWARM_ENCRYPTION").as_deref() {
+        Ok("off") => mdm_torrent::Encryption::Disabled,
+        Ok("require") => mdm_torrent::Encryption::Require,
+        _ => mdm_torrent::Encryption::Prefer,
+    };
+    let own_addresses = !lsd && std::env::var("MDM_SWARM_OWN_ADDRESSES").is_ok_and(|v| v == "1");
     let torrent = made.as_bytes().expect("torrent written").to_vec();
     let file = out.join(format!("{NAME}.torrent"));
     std::fs::write(&file, &torrent).expect("torrent saved");
@@ -64,6 +93,10 @@ async fn main() {
             upnp: false,
             lsd,
             offline: !lsd,
+            require_authorization: false,
+            encryption,
+            listen_ip: own_addresses
+                .then(|| IpAddr::V4(Ipv4Addr::new(127, 0, 0, u8::try_from(n + 1).unwrap_or(254)))),
             ..Config::new(out.join(format!("seeder{n}")))
         })
         .await
@@ -142,6 +175,23 @@ fn make_files(dir: &Path, total: u64) {
             f.write_all(&buf[..n]).expect("written");
             left -= n as u64;
         }
+    }
+}
+
+/// `n` small files, `d00/f00000.bin` and on: 1 to 300 bytes each, no two alike.
+fn make_many(dir: &Path, n: usize) {
+    for i in 0..n {
+        let path = dir
+            .join(format!("d{:02}", i % 40))
+            .join(format!("f{i:05}.bin"));
+        let bytes: Vec<u8> = (0..1 + (i * 37) % 300)
+            .map(|j| (i.wrapping_mul(31) + j) as u8)
+            .collect();
+        if std::fs::read(&path).is_ok_and(|b| b == bytes) {
+            continue;
+        }
+        std::fs::create_dir_all(path.parent().expect("in a folder")).expect("folder");
+        std::fs::write(&path, bytes).expect("file");
     }
 }
 

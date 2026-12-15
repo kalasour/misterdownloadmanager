@@ -1,0 +1,3 @@
+### Fixed
+
+- **Videos from embedded players are named after the tab, and keep its page** (this fork): a video downloaded from an embedded iframe player (a player.example/embed page inside a site.example/watch page), from the Download video button, its quality menu, the right-click menu, the toolbar's Media on this page list or a right-clicked .m3u8 link, is named after the tab's title instead of the player's ("Embed"). The tab's page is kept as the web page the file was obtained from (File Properties, the preview pane), while its address stays the player's or stream's link, and the player's page stays the Referer the stream server checks.
