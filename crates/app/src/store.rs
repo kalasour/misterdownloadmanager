@@ -6,6 +6,14 @@
 //! takes the newest that parses. A damaged list is kept as `.corrupt-<unix time>.bak` (a damaged
 //! generation as `.corrupt-<unix time>.gen<n>.bak`), its sign-ins stay in the keychain as long as
 //! it is there, and a list that exists but can't be read is never overwritten.
+//!
+//! Going back to an older MDM (#3043): the list says which MDM saved it (`saved_by`), and every
+//! save also writes `downloads.json.newest.bak`, a copy no older MDM touches (0.5.2 knows only the
+//! list, its generations and its `.corrupt-*.bak`). An older MDM that can't read this version's
+//! list puts it aside and starts an empty one; started again, this version finds a list an older
+//! one wrote that has none of its downloads, and brings its own back, with the downloads added
+//! meanwhile ([`restore_newer`]). A list the older MDM could read and went on with is kept as it
+//! saved it. A copy a newer MDM wrote is never written over here.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -30,9 +38,13 @@ struct ListFile {
     settings: Settings,
     #[serde(default)]
     queues: Vec<Queue>,
-    /// The list format: 2 since queues default to 4 files at once (D-012).
+    /// The list format: 2 since queues default to 4 files at once (D-012), 3 since "No
+    /// proxy/socks" is direct whatever the browser box says (#2730).
     #[serde(default)]
     version: u32,
+    /// The MDM that saved it (its version, `0.6.1`); none before 0.6.1 (#3043).
+    #[serde(default)]
+    saved_by: Option<String>,
 }
 
 /// A list without settings is an earlier version's: no first start (category folders).
@@ -44,7 +56,19 @@ fn earlier_settings() -> Settings {
 }
 
 /// The list format written now (a list backup says it too, listbackup.rs).
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
+
+/// The settings of a list saved in format `version`, as this version reads them.
+fn upgraded(mut settings: Settings, version: u32) -> Settings {
+    if version < 3 {
+        // "No proxy/socks" with the browser's box ticked went through the system's proxy before
+        // #2730: "Use system settings", once. A list saved since keeps a "No proxy/socks"
+        // chosen again, even saved by 0.6.0 in between (format 2, `proxy_2730` kept).
+        settings.proxy_from_before_2730();
+    }
+    settings.proxy_2730 = true;
+    settings
+}
 
 pub struct Loaded {
     pub next_id: u64,
@@ -60,6 +84,25 @@ pub fn path() -> Option<PathBuf> {
 
 /// Load the list; a missing file gives an empty list, a damaged one is kept aside.
 pub fn load() -> Loaded {
+    let (loaded, trouble) = load_noted();
+    if trouble.is_some() {
+        *start_trouble().lock().unwrap() = trouble;
+    }
+    loaded
+}
+
+/// What the start has to say about the list it read, once: the app's first frame tells it.
+pub fn take_trouble() -> Option<Trouble> {
+    start_trouble().lock().unwrap().take()
+}
+
+fn start_trouble() -> &'static Mutex<Option<Trouble>> {
+    static TROUBLE: Mutex<Option<Trouble>> = Mutex::new(None);
+    &TROUBLE
+}
+
+/// [`load`], and why the list wasn't read as it stood, when it wasn't.
+fn load_noted() -> (Loaded, Option<Trouble>) {
     let empty = Loaded {
         next_id: 1,
         items: Vec::new(),
@@ -67,8 +110,10 @@ pub fn load() -> Loaded {
         settings: Settings::default(),
         queues: Vec::new(),
     };
-    let Some(p) = path() else { return empty };
-    load_from(&p, empty)
+    let Some(p) = path() else {
+        return (empty, None);
+    };
+    load_from_noted(&p, empty)
 }
 
 /// Only the settings, read without touching anything (the command line's debrid accounts,
@@ -79,6 +124,8 @@ pub fn settings_only() -> Option<Settings> {
     struct Only {
         #[serde(default)]
         settings: Settings,
+        #[serde(default)]
+        version: u32,
     }
     let p = path()?;
     let read = |p: &Path| {
@@ -86,7 +133,7 @@ pub fn settings_only() -> Option<Settings> {
         let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
         serde_json::from_slice::<Only>(json)
             .ok()
-            .map(|o| o.settings)
+            .map(|o| upgraded(o.settings, o.version))
     };
     read(&p).or_else(|| {
         [
@@ -101,6 +148,13 @@ pub fn settings_only() -> Option<Settings> {
 
 /// How often an older generation is kept.
 const GENERATION_EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// Where a newer MDM's copy of the list is ([`newest_path`]) for lists loaded here: never
+/// written over, so going forward again finds it.
+fn newer_copy_held() -> &'static Mutex<HashSet<PathBuf>> {
+    static HELD: std::sync::OnceLock<Mutex<HashSet<PathBuf>>> = std::sync::OnceLock::new();
+    HELD.get_or_init(Default::default)
+}
 
 /// Lists that exist but couldn't be read (permissions, a lock), or that don't read and couldn't
 /// be put aside: never saved over.
@@ -155,8 +209,49 @@ fn forget(p: &Path) {
     remembered_lists().lock().unwrap().remove(p);
 }
 
-pub(crate) fn load_from(p: &Path, mut empty: Loaded) -> Loaded {
+#[cfg(test)]
+pub(crate) fn load_from(p: &Path, empty: Loaded) -> Loaded {
+    load_from_noted(p, empty).0
+}
+
+/// Why a list wasn't read as it stood.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// It didn't parse; `kept` is the file's name where it was put aside (its own name when it
+    /// couldn't be). `copy`: an earlier copy of the list was found and is open.
+    Damaged { kept: String, copy: bool },
+    /// It is there but couldn't be read (permissions, a lock); not saved over. `copy`: as above.
+    Unreadable { copy: bool },
+}
+
+impl Trouble {
+    /// What the start says about it.
+    pub fn said(&self) -> String {
+        use crate::i18n::{fmt, t};
+        match self {
+            Trouble::Damaged { kept, copy: true } => fmt(
+                t("The download list was damaged. An earlier copy is open; the damaged one is kept as {file}."),
+                &[("file", &crate::i18n::ltr(kept))],
+            ),
+            Trouble::Damaged { kept, copy: false } => fmt(
+                t("The download list was damaged and no earlier copy could be read. MDM starts with an empty list; the damaged one is kept as {file}."),
+                &[("file", &crate::i18n::ltr(kept))],
+            ),
+            Trouble::Unreadable { copy: true } => t(
+                "The download list can't be read. An earlier copy is open; changes aren't saved until it can be.",
+            )
+            .to_owned(),
+            Trouble::Unreadable { copy: false } => t(
+                "The download list can't be read. MDM starts with an empty list and doesn't save over the real one.",
+            )
+            .to_owned(),
+        }
+    }
+}
+
+fn load_from_noted(p: &Path, mut empty: Loaded) -> (Loaded, Option<Trouble>) {
     let p = p.to_owned();
+    let mut trouble = None;
     // A list that is there, readable or not, or a generation of one: an earlier start's. Even
     // when none of them reads, this isn't a first start (category folders, `Settings`).
     let there = |q: &Path| {
@@ -179,20 +274,39 @@ pub(crate) fn load_from(p: &Path, mut empty: Loaded) -> Loaded {
             .or_else(|| {
                 // Damaged: keep it aside (never overwrite an earlier one) and use a generation.
                 let stamp = now_stamp();
-                if !keep_aside(&p, &aside_path(&p, &format!("{stamp}.bak"))) {
+                let aside = aside_path(&p, &format!("{stamp}.bak"));
+                let named = |f: &Path| {
+                    f.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                };
+                let kept = if keep_aside(&p, &aside) {
+                    named(&aside)
+                } else {
                     // The only copy, still in its place: not saved over.
                     blocked().lock().unwrap().insert(p.clone());
-                }
-                generation_or_aside(&p, stamp)
+                    named(&p)
+                };
+                let copy = generation_or_aside(&p, stamp);
+                trouble = Some(Trouble::Damaged {
+                    kept,
+                    copy: copy.is_some(),
+                });
+                copy
             }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => generation_or_aside(&p, now_stamp()),
         // There but unreadable: work from a generation, and don't save over the real list.
         Err(_) => {
             blocked().lock().unwrap().insert(p.clone());
-            newest_generation(&p)
+            let copy = newest_generation(&p);
+            trouble = Some(Trouble::Unreadable {
+                copy: copy.is_some(),
+            });
+            copy
         }
     };
-    match parsed {
+    let parsed = restore_newer(&p, parsed);
+    let loaded = match parsed {
         Some(mut f) => {
             for i in &mut f.items {
                 // The page it came from is sent again (#795): the browser's other context
@@ -229,7 +343,7 @@ pub(crate) fn load_from(p: &Path, mut empty: Loaded) -> Loaded {
                     q.files_at_once = 4;
                 }
             }
-            let mut settings = f.settings;
+            let mut settings = upgraded(f.settings, f.version);
             settings.list_known_browsers();
             // An earlier version's default File types, untouched, become today's (#208); a list
             // the user edited stays as it is.
@@ -245,7 +359,8 @@ pub(crate) fn load_from(p: &Path, mut empty: Loaded) -> Loaded {
             }
         }
         None => empty,
-    }
+    };
+    (loaded, trouble)
 }
 
 /// The list file at `p`, if it reads and parses.
@@ -257,6 +372,247 @@ fn parse(p: &Path) -> Option<ListFile> {
 fn parse_bytes(bytes: &[u8]) -> Option<ListFile> {
     let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     serde_json::from_slice::<ListFile>(json).ok()
+}
+
+/// The list as this version (or a newer one) last saved it, which no older MDM writes (#3043).
+pub(crate) fn newest_path(p: &Path) -> PathBuf {
+    p.with_extension("json.newest.bak")
+}
+
+/// The version of MDM that saved `bytes` (its `saved_by`), read without reading the rest: a newer
+/// MDM's list may not read here.
+fn saved_by_of(bytes: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Only {
+        saved_by: Option<String>,
+    }
+    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    serde_json::from_slice::<Only>(json).ok()?.saved_by
+}
+
+/// `a` is a newer version than `b` (`0.6.10` after `0.6.9`; a pre-release before its release).
+fn newer_than(a: &str, b: &str) -> bool {
+    crate::settingsio::newer_version(a, b)
+}
+
+/// The same download: the same address saved to the same file.
+fn same_download(a: &Item, b: &Item) -> bool {
+    a.url == b.url && a.dest == b.dest
+}
+
+/// How long after an older MDM put 0.6.0's list aside (it kept no copy of its own) its downloads
+/// are still brought back: a copy older than that is left where it is.
+const ASIDE_RECENT: u64 = 30 * 24 * 3600;
+
+/// How many lists of an older MDM's ([`older_path`]) are kept: the newest ones.
+const OLDER_KEPT: usize = 3;
+
+/// The list as this version last saved it, when an older MDM couldn't read it and started a list
+/// of its own (#3043): back, with the downloads the older one added. The older MDM's list is kept
+/// beside it at the first save (`.older-<unix time>.bak`, [`write`]).
+///
+/// The copy is this version's ([`newest_path`]). An older MDM couldn't read the list when it put
+/// one aside after the copy was saved, or when there is no list now: then the copy comes back,
+/// settings included, whatever it holds; or, when the list put aside reads here, that list (an
+/// MDM between, 0.6.0 say, went on with it after the copy was saved). Otherwise `list` is the latest, as it is: one the older
+/// MDM read and went on with (its deletions stay), or one this version or a newer one saved,
+/// which is all that is read then. A copy that doesn't read here (a newer MDM's) leaves `list` as
+/// it is, unless the list put aside after it reads here.
+///
+/// A list 0.6.0 saved has no copy: when there is none, the newest one an older MDM put aside as
+/// `.corrupt-<unix time>.bak` in the last [`ASIDE_RECENT`] that no 0.6.1 or later saved, and that
+/// reads here, gives its downloads back to the list as it is (whose settings stay).
+fn restore_newer(p: &Path, list: Option<ListFile>) -> Option<ListFile> {
+    let ours = env!("CARGO_PKG_VERSION");
+    let newest = newest_path(p);
+    let copy_bytes = std::fs::read(&newest).ok();
+    let copy_by = copy_bytes.as_deref().and_then(saved_by_of);
+    if copy_by.as_deref().is_some_and(|v| newer_than(v, ours)) {
+        newer_copy_held().lock().unwrap().insert(p.to_owned());
+    }
+    // Saved by this version or a newer one, and no newer MDM's copy since: the list is the latest.
+    if let Some(by) = list.as_ref().and_then(|l| l.saved_by.as_deref())
+        && !copy_by.as_deref().is_some_and(|c| newer_than(c, by))
+    {
+        return list;
+    }
+    let (copy, from, ours_copy) = match copy_bytes {
+        Some(bytes) => {
+            // Saved (to the second) before the older MDM put a list aside.
+            let saved = std::fs::metadata(&newest)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(u64::MAX, |d| d.as_secs());
+            let unread = aside_stamps(p).iter().any(|(stamp, _)| *stamp >= saved);
+            if !(unread || list.is_none()) {
+                return list;
+            }
+            // The list put aside is newer than the copy when it reads here: an MDM between this
+            // one and the older one (0.6.0, or this version itself) went on with it after the copy
+            // was saved. That list comes back, not the copy.
+            match newest_aside(p) {
+                Some((stamp, aside, at)) if stamp >= saved => (aside, at, true),
+                _ => match parse_bytes(&bytes) {
+                    Some(copy) => (copy, newest, true),
+                    None => return list,
+                },
+            }
+        }
+        None => match newest_aside(p) {
+            Some((stamp, copy, at))
+                if now_stamp().saturating_sub(stamp) <= ASIDE_RECENT
+                    && copy.saved_by.is_none()
+                    && !copy.items.is_empty() =>
+            {
+                (copy, at, false)
+            }
+            _ => return list,
+        },
+    };
+    let (back, kept, added) = merge(list.unwrap_or_default(), copy, ours_copy);
+    tracing::warn!(
+        "the list: an older MDM couldn't read it and started its own; {kept} downloads kept, \
+         {added} brought back from {}",
+        from.file_name()
+            .map_or(String::new(), |n| n.to_string_lossy().into_owned()),
+    );
+    restored().lock().unwrap().insert(p.to_owned());
+    Some(back)
+}
+
+/// The list an older MDM saved (`older`) and this version's copy of it, as one: what it gives back,
+/// how many downloads were in the first, and how many came from the second.
+///
+/// The older MDM went on from a generation of this version's list that it could read when more
+/// than one download is in both under the same id (the same address and file): its state of those
+/// stays, as do its deletions, and the copy brings only the downloads saved after that generation
+/// (an id above every one they share). Else the copy's list, and what the older one added.
+/// `copy_settings` false (0.6.0's list put aside): the older list stays as it is, and only gets
+/// the copy's downloads.
+fn merge(older: ListFile, copy: ListFile, copy_settings: bool) -> (ListFile, usize, usize) {
+    let shared: Vec<u64> = older
+        .items
+        .iter()
+        .filter(|i| {
+            copy.items
+                .iter()
+                .any(|c| c.id == i.id && same_download(c, i))
+        })
+        .map(|i| i.id)
+        .collect();
+    let (mut back, extra) = if shared.len() > 1 {
+        let top = shared.iter().copied().max().unwrap_or(0);
+        let mut back = older;
+        if copy_settings {
+            back.settings = copy.settings;
+        }
+        let extra: Vec<Item> = copy.items.into_iter().filter(|c| c.id > top).collect();
+        (back, extra)
+    } else if copy_settings {
+        let items = older.items;
+        (copy, items)
+    } else {
+        let items = copy.items;
+        (older, items)
+    };
+    let mut next = back
+        .next_id
+        .max(back.items.iter().map(|i| i.id + 1).max().unwrap_or(1));
+    let (mut added, kept) = (0, back.items.len());
+    for mut i in extra {
+        if back.items.iter().any(|c| same_download(c, &i)) {
+            continue;
+        }
+        i.id = next;
+        next += 1;
+        added += 1;
+        back.items.push(i);
+    }
+    back.next_id = next;
+    (back, kept, added)
+}
+
+/// Lists brought back by [`restore_newer`] at this start: saved at once ([`restored_at_load`]),
+/// and the list the older MDM saved is kept beside it then ([`write`]). A load that saves nothing
+/// (the crash window's) leaves the files as they are.
+fn restored() -> &'static Mutex<HashSet<PathBuf>> {
+    static RESTORED: std::sync::OnceLock<Mutex<HashSet<PathBuf>>> = std::sync::OnceLock::new();
+    RESTORED.get_or_init(Default::default)
+}
+
+/// Whether the list was brought back at load ([`restore_newer`]): the app saves it then.
+pub fn restored_at_load() -> bool {
+    path().is_some_and(|p| restored().lock().unwrap().contains(&p))
+}
+
+/// Where the list an older MDM saved is kept when this version's comes back in its place.
+fn older_path(p: &Path, stamp: u64) -> PathBuf {
+    p.with_extension(format!("json.older-{stamp}.bak"))
+}
+
+/// Before the first save of a list brought back ([`restored`]): the older MDM's list, still at
+/// `p`, is kept beside it, and only the newest [`OLDER_KEPT`] of those stay.
+fn keep_older(p: &Path) {
+    if !restored().lock().unwrap().remove(p) || !p.exists() {
+        return;
+    }
+    if let Err(e) = std::fs::copy(p, older_path(p, now_stamp())) {
+        tracing::warn!("the list: the older version's list can't be kept aside ({e})");
+    }
+    let mut kept = older_lists(p);
+    kept.sort_by_key(|(stamp, _)| std::cmp::Reverse(*stamp));
+    for (_, f) in kept.into_iter().skip(OLDER_KEPT) {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+/// The files beside `p` named `<its name>.<mark><unix time>.bak`, with their times.
+fn stamped(p: &Path, mark: &str) -> Vec<(u64, PathBuf)> {
+    let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{}.{mark}", name.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let stamp = name
+                .strip_prefix(&prefix)?
+                .strip_suffix(".bak")?
+                .parse()
+                .ok()?;
+            Some((stamp, e.path()))
+        })
+        .collect()
+}
+
+/// The older MDMs' lists kept beside `p` ([`older_path`]).
+fn older_lists(p: &Path) -> Vec<(u64, PathBuf)> {
+    stamped(p, "older-")
+}
+
+/// The copies an older MDM put aside as `.corrupt-<unix time>.bak`, with their times.
+fn aside_stamps(p: &Path) -> Vec<(u64, PathBuf)> {
+    stamped(p, "corrupt-")
+}
+
+/// The newest copy an older MDM put aside as `.corrupt-<unix time>.bak` (it couldn't read it) that
+/// reads here: its time, the list, and where it is. A copy this version put aside (damaged)
+/// doesn't read here either.
+fn newest_aside(p: &Path) -> Option<(u64, ListFile, PathBuf)> {
+    let mut found = aside_stamps(p);
+    found.sort_by_key(|(stamp, _)| std::cmp::Reverse(*stamp));
+    found.into_iter().find_map(|(stamp, f)| {
+        let bytes = std::fs::read(&f).ok()?;
+        // Whether it reads, without asking the keychain; then read for real.
+        crate::secrets::prepared(|| parse_bytes(&bytes))?;
+        Some((stamp, parse_bytes(&bytes)?, f))
+    })
 }
 
 /// The list before the last save.
@@ -291,8 +647,9 @@ fn keep_aside(file: &Path, to: &Path) -> bool {
     kept.is_ok()
 }
 
-/// The copies of the list at `p` put aside because they didn't read ([`aside_path`]). Their
-/// sign-ins stay in the keychain while they are there (secrets.rs).
+/// The copies of the list at `p` put aside because they didn't read ([`aside_path`]), this
+/// version's copy for older versions ([`newest_path`]) and the older versions' lists kept beside
+/// it ([`older_path`]). Their sign-ins stay in the keychain while they are there (secrets.rs).
 pub(crate) fn put_aside(p: &Path) -> std::io::Result<Vec<PathBuf>> {
     let (Some(dir), Some(name)) = (
         p.parent(),
@@ -308,6 +665,14 @@ pub(crate) fn put_aside(p: &Path) -> std::io::Result<Vec<PathBuf>> {
             found.push(entry.path());
         }
     }
+    // The copy for going back to an older MDM and forward again (#3043): a newer version's may
+    // name sign-ins this list doesn't; and the older MDMs' lists kept when it came back, whose
+    // settings may name some too.
+    let newest = newest_path(p);
+    if newest.is_file() {
+        found.push(newest);
+    }
+    found.extend(older_lists(p).into_iter().map(|(_, f)| f));
     Ok(found)
 }
 
@@ -432,6 +797,7 @@ fn encode(
     #[derive(Serialize)]
     struct ListRef<'a> {
         version: u32,
+        saved_by: &'static str,
         next_id: u64,
         items: Vec<&'a Item>,
         columns: &'a Layout,
@@ -451,6 +817,7 @@ fn encode(
     crate::secrets::prepared(|| {
         serde_json::to_vec_pretty(&ListRef {
             version: VERSION,
+            saved_by: env!("CARGO_PKG_VERSION"),
             next_id,
             items: items
                 .iter()
@@ -470,7 +837,17 @@ fn write(p: &Path, json: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = p.parent() {
         mdm_ipc::private_dir(dir)?;
     }
+    // A list brought back after an older MDM couldn't read it (#3043): the older one's list,
+    // still in its place, is kept beside it first.
+    keep_older(p);
     keep_generations(p, remembered(p).as_deref());
+    // Its copy for going back to an older MDM (#3043), first: a save cut short leaves the copy
+    // newer than the list, never older. Unless a newer MDM's copy is there.
+    if !newer_copy_held().lock().unwrap().contains(p)
+        && let Err(e) = mdm_ipc::private_write(&newest_path(p), json)
+    {
+        tracing::warn!("the list: its copy for older versions can't be written ({e})");
+    }
     // The list holds the saved logins: its owner's only (the folder too).
     mdm_ipc::private_write(p, json)?;
     remember(p, json);
@@ -759,6 +1136,46 @@ mod tests {
         assert!(kept, "damaged file kept aside");
     }
 
+    /// A list cut short (power lost in the middle of a write) is told at the start: an earlier
+    /// copy is open, and the damaged file's name is said. A good list says nothing.
+    #[test]
+    fn a_list_cut_short_is_told_and_the_earlier_copy_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let layout = crate::list::ListState::default().layout();
+        save_to(&p, 3, &[], &layout, &Settings::default(), &[]).unwrap();
+        save_to(&p, 4, &[], &layout, &Settings::default(), &[]).unwrap();
+        assert_eq!(load_from_noted(&p, empty()).1, None);
+        let whole = std::fs::read(&p).unwrap();
+        std::fs::write(&p, &whole[..whole.len() / 2]).unwrap();
+        let (back, trouble) = load_from_noted(&p, empty());
+        assert_eq!(back.next_id, 3);
+        let Some(Trouble::Damaged { kept, copy: true }) = trouble else {
+            panic!("{trouble:?}");
+        };
+        assert!(kept.contains(".corrupt-") && dir.path().join(&kept).exists());
+    }
+
+    /// With no earlier copy either, the list starts empty, and says so and where the damaged
+    /// one is.
+    #[test]
+    fn a_damaged_list_with_no_copy_starts_empty_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        std::fs::write(&p, b"{ not json").unwrap();
+        let (back, trouble) = load_from_noted(&p, empty());
+        assert!(back.items.is_empty());
+        let Some(Trouble::Damaged { kept, copy: false }) = trouble else {
+            panic!("{trouble:?}");
+        };
+        assert!(kept.contains(".corrupt-"));
+        assert!(
+            Trouble::Damaged { kept, copy: false }
+                .said()
+                .contains("empty list")
+        );
+    }
+
     /// #69: a playlist of thousands, one download each: the list is encoded (on the window's
     /// thread, at most once a second) and read back quickly. Measured, printed with
     /// `--nocapture`; the bound is loose for debug builds. The bound is on the processor time
@@ -853,6 +1270,370 @@ mod tests {
 
     fn saved_ids(p: &Path) -> Vec<u64> {
         load_from(p, empty()).items.iter().map(|i| i.id).collect()
+    }
+
+    /// Downloads `names` (`a.zip`...) with ids from `first`.
+    fn downloads(dir: &Path, names: &[&str], first: u64) -> Vec<Item> {
+        names
+            .iter()
+            .zip(first..)
+            .map(|(name, id)| {
+                let url = url::Url::parse(&format!("https://files.example.com/{name}")).unwrap();
+                Item::new(id, url, dir.join(name), crate::model::Category::Compressed)
+            })
+            .collect()
+    }
+
+    fn names(items: &[Item]) -> Vec<String> {
+        let mut n: Vec<String> = items.iter().map(|i| i.file_name.clone()).collect();
+        n.sort();
+        n
+    }
+
+    /// The list as an MDM older than 0.6.1 writes it: no `saved_by`.
+    fn older_list(p: &Path, items: &[Item]) {
+        let next = items.iter().map(|i| i.id + 1).max().unwrap_or(1);
+        let json = serde_json::json!({ "next_id": next, "version": 2, "items": items });
+        std::fs::write(p, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+    }
+
+    /// What 0.5.2 does with a list it can't read: puts it aside as `.corrupt-<time>.bak`, then
+    /// saves a list of its own (`items`, what was added there). `went_on`: it read a generation
+    /// instead, and its list holds that generation's downloads too.
+    fn older_mdm_cant_read(p: &Path, items: &[Item]) {
+        let aside = aside_path(p, &format!("{}.bak", now_stamp()));
+        std::fs::rename(p, &aside).unwrap();
+        older_list(p, items);
+        forget(p);
+    }
+
+    /// #3043: 0.6.x, then 0.5.2 (which can't read 0.6's list and starts an empty one, where a
+    /// download is added), then 0.6.x again: the list is back, with the download 0.5.2 added.
+    #[test]
+    fn going_back_to_an_older_mdm_that_cant_read_the_list_doesnt_lose_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let layout = crate::list::ListState::default().layout();
+        let settings = Settings {
+            language: Some("de".into()),
+            ..Settings::default()
+        };
+        let ours = downloads(dir.path(), &["a.zip", "b.zip", "c.zip"], 1);
+        save_to(&p, 4, &ours, &layout, &settings, &[]).unwrap();
+        older_mdm_cant_read(&p, &downloads(dir.path(), &["d.zip"], 1));
+        let back = load_from(&p, empty());
+        assert_eq!(names(&back.items), ["a.zip", "b.zip", "c.zip", "d.zip"]);
+        let mut ids: Vec<u64> = back.items.iter().map(|i| i.id).collect();
+        ids.dedup();
+        assert_eq!(
+            ids.len(),
+            4,
+            "every download keeps an id of its own: {ids:?}"
+        );
+        assert!(back.next_id > *ids.iter().max().unwrap());
+        assert_eq!(
+            back.settings.language.as_deref(),
+            Some("de"),
+            "this version's settings come back too"
+        );
+        // Saved, the next start finds it as it is: nothing added twice, nothing put aside again.
+        save_to(&p, back.next_id, &back.items, &layout, &back.settings, &[]).unwrap();
+        forget(&p);
+        let again = load_from(&p, empty());
+        assert_eq!(names(&again.items), ["a.zip", "b.zip", "c.zip", "d.zip"]);
+        let older = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".older-"))
+            .count();
+        assert_eq!(older, 1, "the older version's list is kept beside it, once");
+    }
+
+    /// The reporter's own path (#3370): 0.6.0 saved the list (no copy, no `saved_by`), 0.5.2
+    /// couldn't read it and put it aside; this version takes it back from there.
+    #[test]
+    fn a_list_0_6_0_saved_comes_back_from_the_older_mdms_aside_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        older_list(&p, &downloads(dir.path(), &["a.zip", "b.zip"], 1));
+        older_mdm_cant_read(&p, &downloads(dir.path(), &["d.zip"], 1));
+        let back = load_from(&p, empty());
+        assert_eq!(names(&back.items), ["a.zip", "b.zip", "d.zip"]);
+    }
+
+    /// 0.6.0's list put aside long ago (past `ASIDE_RECENT`) is left where it is: nothing comes
+    /// back from it into a list used since.
+    #[test]
+    fn a_list_put_aside_long_ago_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        older_list(&p, &downloads(dir.path(), &["a.zip", "b.zip"], 1));
+        let long_ago = now_stamp() - ASIDE_RECENT - 3600;
+        std::fs::rename(&p, aside_path(&p, &format!("{long_ago}.bak"))).unwrap();
+        older_list(&p, &downloads(dir.path(), &["d.zip"], 1));
+        assert_eq!(names(&load_from(&p, empty()).items), ["d.zip"]);
+    }
+
+    /// An older MDM that could read the list went on with it: what it deleted stays deleted, and
+    /// nothing is brought back.
+    #[test]
+    fn a_list_the_older_mdm_read_is_kept_as_it_saved_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let layout = crate::list::ListState::default().layout();
+        let ours = downloads(dir.path(), &["a.zip", "b.zip", "c.zip"], 1);
+        save_to(&p, 4, &ours, &layout, &Settings::default(), &[]).unwrap();
+        let mut theirs = downloads(dir.path(), &["a.zip", "b.zip"], 1);
+        theirs.extend(downloads(dir.path(), &["d.zip"], 4));
+        older_list(&p, &theirs);
+        forget(&p);
+        assert_eq!(
+            names(&load_from(&p, empty()).items),
+            ["a.zip", "b.zip", "d.zip"]
+        );
+    }
+
+    /// The older MDM couldn't read the list but read an older generation, and went on from it:
+    /// its state of those downloads stays, and the ones added since that generation come back.
+    #[test]
+    fn going_on_from_an_older_generation_brings_back_what_it_lacked() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let layout = crate::list::ListState::default().layout();
+        let ours = downloads(dir.path(), &["a.zip", "b.zip", "c.zip"], 1);
+        save_to(&p, 3, &ours[..2], &layout, &Settings::default(), &[]).unwrap();
+        save_to(&p, 4, &ours, &layout, &Settings::default(), &[]).unwrap();
+        let mut theirs = downloads(dir.path(), &["a.zip", "b.zip"], 1);
+        theirs[0].status = Status::Complete;
+        theirs.extend(downloads(dir.path(), &["d.zip"], 3));
+        older_mdm_cant_read(&p, &theirs);
+        let back = load_from(&p, empty());
+        assert_eq!(names(&back.items), ["a.zip", "b.zip", "c.zip", "d.zip"]);
+        let a = back.items.iter().find(|i| i.file_name == "a.zip").unwrap();
+        assert_eq!(
+            a.status,
+            Status::Complete,
+            "the older version's state of it"
+        );
+    }
+
+    /// Every way of going back and forth keeps every download: the older MDM reads the list or
+    /// not, deletes one of ours or not, adds one or not. Only a download it read and deleted is
+    /// gone after.
+    #[test]
+    fn going_back_and_forth_never_loses_a_download() {
+        for reads in [true, false] {
+            for deletes in [true, false] {
+                for adds in [true, false] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let p = dir.path().join("downloads.json");
+                    let layout = crate::list::ListState::default().layout();
+                    let ours = downloads(dir.path(), &["a.zip", "b.zip", "c.zip"], 1);
+                    save_to(&p, 4, &ours, &layout, &Settings::default(), &[]).unwrap();
+                    let mut theirs = if reads {
+                        downloads(dir.path(), &["a.zip", "b.zip", "c.zip"], 1)
+                    } else {
+                        Vec::new()
+                    };
+                    if reads && deletes {
+                        theirs.retain(|i| i.file_name != "b.zip");
+                    }
+                    let first = if reads { 4 } else { 1 };
+                    if adds {
+                        theirs.extend(downloads(dir.path(), &["d.zip"], first));
+                    }
+                    if reads {
+                        older_list(&p, &theirs);
+                        forget(&p);
+                    } else {
+                        older_mdm_cant_read(&p, &theirs);
+                    }
+                    let mut want = vec!["a.zip", "b.zip", "c.zip"];
+                    if reads && deletes {
+                        want.retain(|n| *n != "b.zip");
+                    }
+                    if adds {
+                        want.push("d.zip");
+                    }
+                    let got = names(&load_from(&p, empty()).items);
+                    assert_eq!(got, want, "reads {reads}, deletes {deletes}, adds {adds}");
+                }
+            }
+        }
+    }
+
+    /// #3043 review: a list with no downloads but settings 0.5.2 couldn't read (a debrid
+    /// account) comes back too, settings and all: 0.5.2's defaults don't replace them.
+    #[test]
+    fn a_list_without_downloads_comes_back_with_its_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let layout = crate::list::ListState::default().layout();
+        let settings = Settings {
+            language: Some("de".into()),
+            ..Settings::default()
+        };
+        save_to(&p, 1, &[], &layout, &settings, &[]).unwrap();
+        older_mdm_cant_read(&p, &[]);
+        let back = load_from(&p, empty());
+        assert_eq!(back.settings.language.as_deref(), Some("de"));
+    }
+
+    /// The older MDM went on from a generation and deleted a download there: it stays deleted,
+    /// the one saved after that generation comes back, and this version's settings stay.
+    #[test]
+    fn going_on_from_a_generation_keeps_what_was_deleted_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let layout = crate::list::ListState::default().layout();
+        let settings = Settings {
+            language: Some("de".into()),
+            ..Settings::default()
+        };
+        let ours = downloads(dir.path(), &["a.zip", "b.zip", "c.zip", "e.zip"], 1);
+        save_to(&p, 5, &ours, &layout, &settings, &[]).unwrap();
+        // Its generation held a, b and c; b deleted there, d added.
+        let mut theirs = downloads(dir.path(), &["a.zip", "b.zip", "c.zip"], 1);
+        theirs.retain(|i| i.file_name != "b.zip");
+        theirs.extend(downloads(dir.path(), &["d.zip"], 4));
+        older_mdm_cant_read(&p, &theirs);
+        let back = load_from(&p, empty());
+        assert_eq!(names(&back.items), ["a.zip", "c.zip", "d.zip", "e.zip"]);
+        assert_eq!(back.settings.language.as_deref(), Some("de"));
+    }
+
+    /// A `.corrupt` copy is taken only for a list 0.6.0 saved: not when this version's copy is
+    /// there (even one that doesn't read here, a newer MDM's), nor one a later version saved.
+    #[test]
+    fn a_corrupt_copy_is_taken_only_for_0_6_0s_list() {
+        // A newer MDM's copy that doesn't read here, and a copy put aside before it was saved
+        // (one already brought back, say): not taken.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        std::fs::write(
+            newest_path(&p),
+            br#"{ "saved_by": "99.0.0", "next_id": "x" }"#,
+        )
+        .unwrap();
+        older_list(&p, &downloads(dir.path(), &["a.zip", "b.zip"], 1));
+        let before = now_stamp() - 3600;
+        std::fs::rename(&p, aside_path(&p, &format!("{before}.bak"))).unwrap();
+        older_list(&p, &downloads(dir.path(), &["d.zip"], 1));
+        assert_eq!(names(&load_from(&p, empty()).items), ["d.zip"]);
+        // Review N2: the newer MDM's copy, then this version for a while (a, b), then 0.5.2
+        // couldn't read that list and put it aside after the copy: the list this version left
+        // comes back.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        std::fs::write(
+            newest_path(&p),
+            br#"{ "saved_by": "99.0.0", "next_id": "x" }"#,
+        )
+        .unwrap();
+        older_list(&p, &downloads(dir.path(), &["a.zip", "b.zip"], 1));
+        older_mdm_cant_read(&p, &downloads(dir.path(), &["d.zip"], 1));
+        assert_eq!(
+            names(&load_from(&p, empty()).items),
+            ["a.zip", "b.zip", "d.zip"]
+        );
+        // A copy put aside that this version (or a later one) saved, and no copy of its own.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let layout = crate::list::ListState::default().layout();
+        let ours = downloads(dir.path(), &["a.zip", "b.zip"], 1);
+        save_to(&p, 3, &ours, &layout, &Settings::default(), &[]).unwrap();
+        std::fs::remove_file(newest_path(&p)).unwrap();
+        older_mdm_cant_read(&p, &downloads(dir.path(), &["d.zip"], 1));
+        assert_eq!(names(&load_from(&p, empty()).items), ["d.zip"]);
+    }
+
+    /// The older MDM's list is kept at the first save of the list brought back, not at a load
+    /// that saves nothing (the crash window's), and only the newest few of those stay. The
+    /// keychain keeps what they name.
+    #[test]
+    fn the_older_list_is_kept_once_and_only_the_newest_few() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let layout = crate::list::ListState::default().layout();
+        let ours = downloads(dir.path(), &["a.zip", "b.zip"], 1);
+        save_to(&p, 3, &ours, &layout, &Settings::default(), &[]).unwrap();
+        for stamp in [100, 200, 300, 400] {
+            std::fs::write(older_path(&p, stamp), b"{}").unwrap();
+        }
+        older_mdm_cant_read(&p, &downloads(dir.path(), &["d.zip"], 1));
+        let _ = load_from(&p, empty());
+        restored().lock().unwrap().remove(&p);
+        let back = load_from(&p, empty());
+        assert_eq!(older_lists(&p).len(), 4, "loads alone keep nothing more");
+        save_to(&p, back.next_id, &back.items, &layout, &back.settings, &[]).unwrap();
+        let mut kept: Vec<u64> = older_lists(&p).into_iter().map(|(s, _)| s).collect();
+        kept.sort();
+        assert_eq!(kept.len(), OLDER_KEPT);
+        assert!(kept[..2] == [300, 400], "the newest stay: {kept:?}");
+        let held = put_aside(&p).unwrap();
+        assert!(
+            older_lists(&p).iter().all(|(_, f)| held.contains(f)),
+            "the keychain keeps what they name"
+        );
+    }
+
+    /// #3043 review N1: 0.6.1 saved its copy, then 0.6.0 went on with the list for a while (x
+    /// added, y deleted), then 0.5.2 couldn't read it and put it aside. The list 0.6.0 left (put
+    /// aside after the copy, and it reads here) comes back, not the older copy: x stays, y
+    /// stays deleted, and 0.5.2's download is added.
+    #[test]
+    fn a_list_put_aside_after_the_copy_comes_back_instead_of_the_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let layout = crate::list::ListState::default().layout();
+        let ours = downloads(dir.path(), &["a.zip", "b.zip", "y.zip"], 1);
+        save_to(&p, 4, &ours, &layout, &Settings::default(), &[]).unwrap();
+        // 0.6.0 (no `saved_by`, no copy written): y deleted, x added.
+        let mut theirs = downloads(dir.path(), &["a.zip", "b.zip"], 1);
+        theirs.extend(downloads(dir.path(), &["x.zip"], 4));
+        older_list(&p, &theirs);
+        forget(&p);
+        older_mdm_cant_read(&p, &downloads(dir.path(), &["d.zip"], 1));
+        let back = load_from(&p, empty());
+        assert_eq!(names(&back.items), ["a.zip", "b.zip", "d.zip", "x.zip"]);
+    }
+
+    /// A list that doesn't read here, with no copy of this version's and no generation: put
+    /// aside as it is, and MDM starts with an empty list (nothing is made up from elsewhere).
+    #[test]
+    fn a_list_that_doesnt_read_with_no_copy_at_all_starts_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let bytes = br#"{ "next_id": 2, "version": 2, "items": "not a list" }"#;
+        std::fs::write(&p, bytes).unwrap();
+        let loaded = load_from(&p, empty());
+        assert!(loaded.items.is_empty());
+        assert!(!restored().lock().unwrap().contains(&p));
+        let aside: Vec<_> = aside_stamps(&p);
+        assert_eq!(aside.len(), 1, "put aside once: {aside:?}");
+        assert_eq!(std::fs::read(&aside[0].1).unwrap(), bytes);
+        assert!(!newest_path(&p).exists());
+    }
+
+    /// A newer MDM's copy (one this version may not read) is never written over: going forward
+    /// to it again finds it.
+    #[test]
+    fn a_newer_mdms_copy_is_never_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let newer = br#"{ "saved_by": "99.0.0", "next_id": "not this version's" }"#;
+        std::fs::write(newest_path(&p), newer).unwrap();
+        let _ = load_from(&p, empty());
+        let layout = crate::list::ListState::default().layout();
+        save_n(&p, 2);
+        save_to(&p, 3, &[], &layout, &Settings::default(), &[]).unwrap();
+        assert_eq!(std::fs::read(newest_path(&p)).unwrap(), newer);
+        // This version's own list says who saved it, and so does its copy.
+        let bytes = std::fs::read(&p).unwrap();
+        assert_eq!(
+            saved_by_of(&bytes).as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
     }
 
     /// #1581: kept by default; unticked, a private window's downloads aren't written.
@@ -1105,6 +1886,88 @@ mod tests {
         assert_eq!(loaded.items[1].size, Some(100));
     }
 
+    /// #2730, once on upgrade: "No proxy/socks" with "Use proxy/socks from a browser's request if
+    /// there are download errors" ticked, in a list saved before #2730, went through the system's
+    /// proxy: it loads as "Use system settings", which it was, chosen by a click or not. With the
+    /// box unticked it went direct, and stays "No proxy/socks"; another mode stays as it is. A
+    /// list this version saved keeps "No proxy/socks" (chosen again after the upgrade).
+    #[test]
+    fn no_proxy_from_before_2730_loads_as_the_systems_settings_once() {
+        let mode = |version: Option<u32>, settings: serde_json::Value| {
+            let dir = tempfile::tempdir().unwrap();
+            let p = dir.path().join("downloads.json");
+            let mut list = serde_json::json!({ "next_id": 1, "items": [], "settings": settings });
+            if let Some(v) = version {
+                list["version"] = v.into();
+            }
+            std::fs::write(&p, list.to_string()).unwrap();
+            load_from(&p, empty()).settings.proxy_mode
+        };
+        for version in [None, Some(1), Some(2)] {
+            for chosen in [false, true] {
+                let old = serde_json::json!({
+                    "proxy_mode": 0, "proxy_from_browser": true, "proxy_none_chosen": chosen,
+                });
+                assert_eq!(mode(version, old), 1, "list {version:?}, chosen {chosen}");
+            }
+            let unticked = serde_json::json!({
+                "proxy_mode": 0, "proxy_from_browser": false, "proxy_none_chosen": true,
+            });
+            assert_eq!(mode(version, unticked), 0, "list {version:?}, box unticked");
+            let manual = serde_json::json!({ "proxy_mode": 3, "proxy_from_browser": true });
+            assert_eq!(mode(version, manual), 3, "list {version:?}, manual");
+        }
+        // Saved by this version, "No proxy/socks" stays, read back again and again.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let chosen = Settings {
+            proxy_mode: 0,
+            proxy_none_chosen: true,
+            ..Settings::default()
+        };
+        assert!(chosen.proxy_from_browser);
+        let layout = crate::list::ListState::default().layout();
+        let mut saved = chosen;
+        for _ in 0..2 {
+            save_to(&p, 1, &[], &layout, &saved, &[]).unwrap();
+            saved = load_from(&p, empty()).settings;
+            assert_eq!(saved.proxy_mode, 0, "No proxy/socks kept");
+            assert_eq!(saved.proxy(), mdm_engine::Proxy::Direct);
+        }
+    }
+
+    /// #2730: "No proxy/socks" chosen in this version, the list then saved by 0.6.0 (format 2,
+    /// with the settings' keys it doesn't know kept, #1891) and read here again: still "No
+    /// proxy/socks", never switched a second time.
+    #[test]
+    fn no_proxy_chosen_stays_after_0_6_0_saved_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let chosen = Settings {
+            proxy_mode: 0,
+            proxy_none_chosen: true,
+            ..Settings::default()
+        };
+        let layout = crate::list::ListState::default().layout();
+        save_to(&p, 1, &[], &layout, &chosen, &[]).unwrap();
+        // As 0.6.0 saves it again: format 2, every setting it was given kept.
+        let mut list: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(list["settings"]["proxy_2730"], true);
+        list["version"] = 2.into();
+        std::fs::write(&p, list.to_string()).unwrap();
+        let back = load_from(&p, empty()).settings;
+        assert_eq!(back.proxy_mode, 0, "No proxy/socks kept");
+        assert_eq!(back.proxy(), mdm_engine::Proxy::Direct);
+        // Without the key (0.6.0's own list): switched, once.
+        list["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("proxy_2730");
+        std::fs::write(&p, list.to_string()).unwrap();
+        assert_eq!(load_from(&p, empty()).settings.proxy_mode, 1);
+    }
+
     #[test]
     fn old_lists_get_four_files_at_once() {
         let dir = tempfile::tempdir().unwrap();
@@ -1268,6 +2131,14 @@ mod tests {
         let p = dir.path().join("downloads.json");
         let mem = Arc::new(Memory::default());
         let originals = a_days_saves(&p, &mem).map(|f| made_unreadable(&f));
+        // The newer MDM that wrote them wrote its copy for older versions too (#3043): it doesn't
+        // read here either, and is never written over.
+        let newest = newest_path(&p);
+        made_unreadable(&newest);
+        let mut newer: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&newest).unwrap()).unwrap();
+        newer["saved_by"] = "99.0.0".into();
+        std::fs::write(&newest, serde_json::to_vec_pretty(&newer).unwrap()).unwrap();
 
         for start in 0..3 {
             let v = vault_on(&mem);
@@ -1300,10 +2171,12 @@ mod tests {
             assert!(s.debrid_accounts[0].secret.contains("rd-s3cret"));
         });
 
-        // The copies put aside deleted: the next save that names none takes them.
-        for f in &aside {
+        // The copies put aside deleted (and the newer MDM's copy): the next save that names none
+        // takes them.
+        for f in aside.iter().chain([&newest]) {
             std::fs::remove_file(f).unwrap();
         }
+        newer_copy_held().lock().unwrap().remove(&p);
         let v = vault_on(&mem);
         with_vault(&v, || saves(&p, &v, &Settings::default(), 50..51));
         assert_eq!(kept(&mem), 0);

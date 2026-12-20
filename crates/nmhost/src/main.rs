@@ -310,6 +310,8 @@ struct PickAsk {
     store_id: Option<String>,
     sub_lang: Option<String>,
     sub_auto: Option<bool>,
+    /// The menu's "Subtitles only" (#2731).
+    subs_only: bool,
 }
 
 /// A download the extension left to the browser: why (a `Declined` code, or `site-access`:
@@ -874,13 +876,16 @@ fn menu_command(
                     token: token(&p.token).ok_or(lookup::USE_WINDOW)?,
                     choice: p.choice,
                     store_id: store(&p.store_id),
+                    // Empty kept: the menu's "None" chip (no subtitles), not "not asked"
+                    // (Options' subtitles).
                     sub_lang: p
                         .sub_lang
                         .as_deref()
                         .map(str::trim)
-                        .filter(|s| !s.is_empty() && s.len() <= 64)
+                        .filter(|s| s.len() <= 64)
                         .map(str::to_owned),
                     sub_auto: p.sub_auto,
+                    subs_only: p.subs_only,
                 }),
                 private: m.private,
                 ..Default::default()
@@ -1440,9 +1445,18 @@ fn start_detached(app: &std::path::Path) -> io::Result<std::process::Child> {
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+        // The browser's own libraries, not the app's: Vivaldi preloads its libffmpeg.so in all
+        // it starts, and the system ffmpeg MDM runs crashed with it (#3212).
+        for var in BROWSER_LOADER_VARS {
+            cmd.env_remove(var);
+        }
     }
     cmd.spawn()
 }
+
+/// Loader variables a browser sets for itself that the app it starts must not inherit (#3212).
+#[cfg(unix)]
+const BROWSER_LOADER_VARS: [&str; 2] = ["LD_PRELOAD", "LD_AUDIT"];
 
 fn exe_dir() -> Result<PathBuf, String> {
     std::env::current_exe()
@@ -2155,13 +2169,14 @@ mod tests {
         assert_eq!(bundle_of(std::path::Path::new("/usr/bin/nmhost")), None);
     }
 
-    /// The Chrome Web Store's copy and the app folder's (unpacked) both connect, and both are
-    /// served: the manifest's allowed_origins and the host's own caller check agree.
+    /// The Chrome Web Store's copy, Edge Add-ons' and the app folder's (unpacked) all connect,
+    /// and all are served: the manifest's allowed_origins and the host's own caller check agree.
     #[test]
     fn store_and_unpacked_extensions_both_allowed() {
         let manifest = chromium_manifest(&this_program().unwrap());
         for id in [
             "ejoleppdfgjdndddcjoehopknmlglojp",
+            "hboeebimpjfagammfmiepdadlgmoddag",
             "oogbclbbninliongijffeeggalppliok",
         ] {
             let o = format!("chrome-extension://{id}/");
@@ -2177,6 +2192,18 @@ mod tests {
         assert!(!our_caller(&[
             "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/".into()
         ]));
+    }
+
+    /// The copy from Microsoft Edge Add-ons (its own ID, given by the store) is let in by the
+    /// manifest every Chromium browser reads, and served by the host itself.
+    #[test]
+    fn edge_addons_copy_allowed_and_served() {
+        let o = "chrome-extension://hboeebimpjfagammfmiepdadlgmoddag/".to_owned();
+        let manifest = chromium_manifest(&this_program().unwrap());
+        let origins = manifest["allowed_origins"].as_array().unwrap();
+        assert!(origins.contains(&serde_json::json!(o)), "{manifest}");
+        assert!(our_caller(std::slice::from_ref(&o)), "{o} refused");
+        println!("{}", serde_json::to_string_pretty(&manifest).unwrap());
     }
 
     #[test]
@@ -2732,6 +2759,7 @@ mod tests {
                 store_id: Some("firefox-private".into()),
                 sub_lang: None,
                 sub_auto: None,
+                subs_only: false,
             })
         );
         assert!(cmd.private && cmd.startup && cmd.wants_reply());
@@ -2805,8 +2833,32 @@ mod tests {
                 store_id: None,
                 sub_lang: Some("ext:0".into()),
                 sub_auto: Some(false),
+                subs_only: false,
             })
         );
+        // The menu's Subtitles only (#2731): passed on as asked, its place beyond every list.
+        let subs_only: Message = serde_json::from_str(
+            r#"{"videoPick":{"token":"abc","choice":1048576,"subsOnly":true}}"#,
+        )
+        .unwrap();
+        let cmd = menu_command(MenuAsk::Pick, &subs_only, &rules, "").unwrap();
+        assert!(cmd.video_pick.is_some_and(|p| p.subs_only
+            && p.sub_lang.is_none()
+            && p.choice == mdm_ipc::SUBS_ONLY_CHOICE));
+        // The menu's subtitle chips: "None" (an empty subLang) reaches the app as no subtitles,
+        // not as nothing asked (which saves Options' subtitles); a language trimmed; an
+        // overlong one dropped.
+        let sub = |lang: &str| {
+            let m: Message = serde_json::from_value(serde_json::json!(
+                { "videoPick": { "token": "abc", "choice": 0, "subLang": lang } }
+            ))
+            .unwrap();
+            let cmd = menu_command(MenuAsk::Pick, &m, &rules, "").unwrap();
+            cmd.video_pick.unwrap().sub_lang
+        };
+        assert_eq!(sub(""), Some(String::new()), "None");
+        assert_eq!(sub(" de "), Some("de".to_owned()));
+        assert_eq!(sub(&"x".repeat(65)), None);
         // No token: answered without asking the app.
         let blank: Message = serde_json::from_str(r#"{"videoPoll":{"token":" "}}"#).unwrap();
         assert_eq!(

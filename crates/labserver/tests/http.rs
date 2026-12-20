@@ -724,8 +724,33 @@ async fn hls_and_dash() {
     assert!(master.contains("RESOLUTION=1280x720") && master.contains("BANDWIDTH=640000"));
     assert!(master.contains("#EXT-X-MEDIA:TYPE=AUDIO"));
     assert!(master.contains("URI=\"audio/index.m3u8\""));
+    assert!(
+        !master.contains("SUBTITLES"),
+        "no subtitles in the plain one"
+    );
     let variants: Vec<&str> = master.lines().filter(|l| !l.starts_with('#')).collect();
     assert_eq!(variants, ["720p/index.m3u8", "360p/index.m3u8"]);
+    // #2731: the same with German subtitles, a WebVTT rendition.
+    let (_, subs) = text(&s, "/hls/subs.m3u8").await;
+    assert!(
+        subs.contains("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\"")
+            && subs.contains("LANGUAGE=\"de\"")
+    );
+    assert_eq!(
+        subs.matches(",SUBTITLES=\"subs\"").count(),
+        2,
+        "both variants have them"
+    );
+    let (_, list) = text(&s, "/hls/subs/de.m3u8").await;
+    assert_eq!(
+        list.lines()
+            .filter(|l| !l.starts_with('#'))
+            .collect::<Vec<_>>(),
+        ["de.vtt"]
+    );
+    let (h, vtt) = text(&s, "/hls/subs/de.vtt").await;
+    assert!(h["content-type"].to_str().unwrap().starts_with("text/vtt"));
+    assert!(vtt.starts_with("WEBVTT\n") && vtt.contains("Hallo aus dem Labor."));
     let mut seen = Vec::new();
     for (track, len) in [("720p", 48128), ("360p", 24064), ("audio", 6016)] {
         let (_, media) = text(&s, &format!("/hls/{track}/index.m3u8")).await;
@@ -756,6 +781,22 @@ async fn hls_and_dash() {
     assert_eq!(r.status(), 200);
     let (_, longenc) = text(&s, "/hls/720p/longenc.m3u8").await;
     assert_eq!(longenc.matches(".ts\n").count(), 75, "{longenc}");
+    // #3430: the key and the pieces handed a coding, each answer compressed so whatever was
+    // asked (no Accept-Encoding here).
+    let (_, enc) = text(&s, "/hls/720p/enc.m3u8?key_coding=gzip&seg_coding=deflate").await;
+    assert!(enc.contains("URI=\"key.bin?coding=gzip\""), "{enc}");
+    assert!(enc.contains("enc2.ts?coding=deflate\n"), "{enc}");
+    let r = reqwest::get(s.url("/hls/720p/key.bin?coding=gzip"))
+        .await
+        .unwrap();
+    assert_eq!(r.headers()["content-encoding"], "gzip");
+    let coded = r.bytes().await.unwrap();
+    let mut key = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&coded[..]), &mut key).unwrap();
+    assert_eq!(
+        (coded.len() > 16, &key[..]),
+        (true, &b"mdm-lab-key-0769"[..])
+    );
 
     let (h, mpd) = text(&s, "/dash/manifest.mpd").await;
     assert_eq!(h["content-type"], "application/dash+xml");
@@ -1017,4 +1058,54 @@ async fn a_stall_holds_a_byte_back_until_lifted() {
         .expect("every request is logged");
     assert_eq!(s.log().len(), 2);
     assert!(s.log().iter().all(|e| e.outcome == "complete"));
+}
+
+/// The test HTTP proxy records every plain request, also a client's next one to another server
+/// (#3461): a client keeps its connection to a proxy, and one spliced to its first request's server
+/// carried the next request there unseen (and to the wrong server).
+#[tokio::test]
+async fn the_http_proxy_records_every_plain_request() {
+    use mdm_labserver::httpproxy::{HttpProxy, HttpProxyConfig};
+    let s = server("").await;
+    let port = s.addr().port();
+    let proxy = HttpProxy::start(
+        "127.0.0.1:0".parse().unwrap(),
+        HttpProxyConfig {
+            names: vec![
+                ("one.invalid".into(), "127.0.0.1".parse().unwrap()),
+                ("two.invalid".into(), "127.0.0.1".parse().unwrap()),
+            ],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .proxy(reqwest::Proxy::all(proxy.url()).unwrap())
+        .build()
+        .unwrap();
+    for (i, host) in ["one.invalid", "two.invalid", "one.invalid"]
+        .iter()
+        .enumerate()
+    {
+        let body = client
+            .get(format!(
+                "http://{host}:{port}/gen/16K/f{i}.bin?seed={}",
+                30 + i
+            ))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert_eq!(
+            body.as_ref(),
+            expected(30 + i as u64, 0, 16 * 1024),
+            "{host}"
+        );
+    }
+    let seen: Vec<String> = proxy.seen().into_iter().map(|r| r.target).collect();
+    assert_eq!(seen, ["one.invalid", "two.invalid", "one.invalid"]);
 }

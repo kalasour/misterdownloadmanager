@@ -600,6 +600,22 @@ tbody th { font-weight: 650; }
    follows the width (build.py PILE_TIERS: 7, 11 from 561px, 15 from 1200px). */
 .parcel-crew { grid-area: 2 / 1; align-self: start; min-width: 0; margin-top: 28px; margin-inline-start: calc(max(340px, 35.6% + 2px) + clamp(40px, 5vw, 72px)); color: var(--on-board); }
 [dir="rtl"] .parcel-crew { margin-inline-start: calc(max(340px, 31.2% + 2px) + clamp(40px, 5vw, 72px)); }
+/* The systems it runs on, above the maker (build.py platforms_strip, the README's strip): straight
+   on the board in one row (the owner's choice), so the logos print in board text, as every other
+   mark on the board does (their own blues would vanish on it); "Runs on" as a field name over the
+   row. On a phone the names go to the hover title and screen readers so the row still fits. */
+.runs-on { margin: 0 0 22px; max-width: 680px; }
+.runs-on dt { font-size: 12.5px; letter-spacing: .06em; color: var(--on-board-2); }
+.runs-on dd { margin: 0; }
+.runs-on-list { display: flex; justify-content: space-between; gap: 4px; margin: 10px 0 0; padding: 0; list-style: none; }
+.runs-on-list li { flex: 1 1 0; display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0; color: var(--on-board); }
+.runs-on-list svg { display: block; width: 24px; height: 24px; flex: none; }
+.runs-on-list svg * { fill: currentColor; }
+.runs-on-list span { font-size: 11.5px; font-weight: 650; font-stretch: 84%; line-height: 1.15; white-space: nowrap; color: var(--on-board-2); }
+@media (max-width: 640px) {
+  .runs-on-list svg { width: 22px; height: 22px; }
+  .runs-on-list span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 /* The maker, above the thanks: photo, name, GitHub; on the board's blue. */
 .lead-mini { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
 .lead-mini-pic { flex: none; display: block; width: 48px; height: 48px; border-radius: 50%; }

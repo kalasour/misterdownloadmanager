@@ -9,6 +9,7 @@ pub mod aria2;
 pub mod browsers;
 pub mod capture;
 pub mod extension;
+pub mod pages;
 pub mod siterules;
 pub mod writable;
 
@@ -156,6 +157,12 @@ pub struct Command {
     /// From the browser's download button over a video: open the Download video window for this
     /// page (its address; an embedded player's own).
     pub video_page: Option<String>,
+    /// With `video_page` (the MCP server's add_download, #3163): answer whether the window
+    /// opened, an [`api::AddAnswer`] or an [`api::ErrorAnswer`] (`no-window` in an app started
+    /// without one), instead of `ok`. The folder (`dir`), file name (`name`) and sign-in given go
+    /// to the window.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video_page_answer: bool,
     /// The title of the page the button was clicked on (the tab's, for a player in a frame of
     /// it), without the site's name (`Film | Site` is `Film`: the extension's `withoutSiteName`):
     /// a video yt-dlp knows only by its address is named by it.
@@ -416,7 +423,18 @@ pub struct VideoPick {
     /// Whether the selected subtitle is an automatic caption track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_auto: Option<bool>,
+    /// The menu's "Subtitles only" (#2731): the video's subtitles alone, as the Download video
+    /// window's choice saves them, instead of a quality; in `sub_lang` when one was picked, else
+    /// the language the window would pick. Sent only when the look-up's answer offered it
+    /// ([`api::VideoLookupAnswer::subs_only`]), with `choice` [`SUBS_ONLY_CHOICE`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subs_only: bool,
 }
+
+/// [`VideoPick::choice`] with [`VideoPick::subs_only`] (#2731): a place no menu has (0.6.0's
+/// app takes at most 96 and refuses any other, answering `use-window`), so an app that doesn't
+/// know `subs_only` never takes the pick as a quality and downloads a video instead.
+pub const SUBS_ONLY_CHOICE: usize = 1 << 20;
 
 impl Command {
     /// Asks for an answer (a JSON line) rather than "ok".
@@ -431,6 +449,7 @@ impl Command {
             || self.video_pick.is_some()
             || self.recent.is_some()
             || self.recent_act.is_some()
+            || (self.video_page.is_some() && self.video_page_answer)
             // An add's expected checksum is read before it is added: a bad one is answered,
             // not dropped while the add goes on.
             || (self.url.is_some() && self.checksum.is_some())
@@ -1154,9 +1173,15 @@ pub const FROM_HOST: &str = "/fromhost";
 
 /// `/show`'s window name, lowercased (names are case-insensitive), except a file's path after
 /// `import:` or `export:` (Export / Import settings, #1891), kept as typed: a Linux or macOS
-/// file system tells `Settings.json` from `settings.json`.
+/// file system tells `Settings.json` from `settings.json`; nor a page's address after
+/// `video-page:`.
 fn show_name(w: &str) -> String {
     let lower = w.to_ascii_lowercase();
+    // A page's address (`video-page:<address>`): a YouTube list's id is case-sensitive (#2731).
+    if lower.starts_with("video-page:") {
+        let at = "video-page:".len();
+        return format!("{}{}", &lower[..at], &w[at..]);
+    }
     // A path, or a new name (`torrent-files:rename:<name>`), keeps its case.
     for mark in [":import:", ":export:", ":rename:"] {
         if let Some(at) = lower.find(mark).map(|i| i + mark.len()) {
@@ -1257,6 +1282,16 @@ mod tests {
         assert_eq!(
             c.show.as_deref(),
             Some("torrent-files:rename:Bonus Material")
+        );
+        // #2731: a page's address keeps its case (a YouTube list's id is case-sensitive).
+        let c = parse_args(&[
+            "/show".into(),
+            "Video-Page:https://www.youtube.com/playlist?list=PLaBc-9".into(),
+        ])
+        .unwrap();
+        assert_eq!(
+            c.show.as_deref(),
+            Some("video-page:https://www.youtube.com/playlist?list=PLaBc-9")
         );
     }
 

@@ -464,6 +464,10 @@ pub struct ErrorAnswer {
 /// [`ErrorAnswer::code`] while the API is off.
 pub const API_OFF: &str = "api-off";
 
+/// [`ErrorAnswer::code`] for a request that needs a window (`video_page_answer`) in an app
+/// started without one (headless).
+pub const NO_WINDOW: &str = "no-window";
+
 /// The browser's quality menu (`video_lookup`, `video_poll`, `video_pick`): where a look-up is,
 /// or what became of a choice. Answered whatever the automation API's switch (the browser's
 /// host asks, not a program).
@@ -501,6 +505,10 @@ pub struct VideoLookupAnswer {
     /// `ready`: preselected subtitle code matching the user's previous choice, if present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_sub: Option<String>,
+    /// `ready`: the video has subtitles to save alone, so the menu may offer "Subtitles only"
+    /// (#2731, [`crate::VideoPick::subs_only`]). False from an app older than the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subs_only: bool,
 }
 
 /// One subtitle track offered by the browser's quality menu.

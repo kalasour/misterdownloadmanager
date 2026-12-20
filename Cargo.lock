@@ -5,8 +5,7 @@ version = 4
 [[package]]
 name = "accesskit"
 version = "0.25.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e883d1d28c5fd5568c79ed2d2bd48d9f2fd3945c8974ed0f53690ceddb051be"
+source = "git+https://github.com/anefzaoui/accesskit.git?rev=5845050dc32367d57f2dc26e8c48e82323bfc818#5845050dc32367d57f2dc26e8c48e82323bfc818"
 dependencies = [
  "uuid",
 ]
@@ -14,8 +13,7 @@ dependencies = [
 [[package]]
 name = "accesskit_android"
 version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "039f2421a22320d0c3ceee3f388a3bd01fe7aeb528b996c3ae34da8ad40a45d5"
+source = "git+https://github.com/anefzaoui/accesskit.git?rev=5845050dc32367d57f2dc26e8c48e82323bfc818#5845050dc32367d57f2dc26e8c48e82323bfc818"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -40,8 +38,7 @@ dependencies = [
 [[package]]
 name = "accesskit_consumer"
 version = "0.39.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3da8f27636015191b2264ee1df681503170a632cafd832fdc1edfdd4e3a2fd3"
+source = "git+https://github.com/anefzaoui/accesskit.git?rev=5845050dc32367d57f2dc26e8c48e82323bfc818#5845050dc32367d57f2dc26e8c48e82323bfc818"
 dependencies = [
  "accesskit",
  "hashbrown 0.17.1",
@@ -4964,7 +4961,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-adblock"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "adblock",
  "serde_json",
@@ -4972,7 +4969,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-android"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "accesskit_winit",
  "android_logger",
@@ -4990,7 +4987,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-app"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "arboard",
  "base64 0.23.1",
@@ -5066,7 +5063,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-aria2"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -5084,7 +5081,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-cli"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -5104,7 +5101,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-cnl"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "aes",
  "axum",
@@ -5117,7 +5114,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-crash"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "breakpad-symbols",
@@ -5145,7 +5142,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-debrid"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "bytes",
  "chrono",
@@ -5165,7 +5162,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-engine"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.23.1",
  "brotli 9.1.3",
@@ -5224,7 +5221,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-extract"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -5238,14 +5235,14 @@ dependencies = [
 
 [[package]]
 name = "mdm-filedialog"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "rfd",
 ]
 
 [[package]]
 name = "mdm-geo"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "lzma-rust2",
  "png 0.18.1",
@@ -5254,7 +5251,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-ipc"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "craft-atomic",
  "dirs 7.0.0",
@@ -5268,7 +5265,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-labserver"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -5300,7 +5297,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-mcp"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "mdm-ipc",
  "mdm-version",
@@ -5315,7 +5312,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-nmhost"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "mdm-ipc",
@@ -5327,7 +5324,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-remote"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -5351,7 +5348,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-tools"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -5387,7 +5384,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-torrent"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "flate2",
@@ -5407,7 +5404,7 @@ dependencies = [
 
 [[package]]
 name = "mdm-version"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde_json",
  "winresource",

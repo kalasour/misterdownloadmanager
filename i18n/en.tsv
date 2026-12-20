@@ -2271,6 +2271,9 @@
 #. text in phonebrowser.rs
 #. the phone's browser: a link's long-press sheet: download it with MDM
 	Download link	Download link
+#. message or event log entry in the main window
+#. title of the notice at the start when the download list was damaged
+	Download list	Download list
 #. text in the Scheduler's download limits
 #. {mb} and {hours} are input boxes, drawn where they stand in the translation; keep the one line break: the second line sits under the first box
 #. {mb} = a number of megabytes; {hours} = a number of hours (keep the braces as they are)
@@ -3269,8 +3272,10 @@
 #. text in the Scheduler window
 #. link after why the computer can't be woken (Linux, macOS): opens the guide's page that shows how an administrator can allow it
 	How to allow it	How to allow it
-#. button in the Options window
+#. button in the Options window; text in the Download video window; text in videolookup.rs
 #. button in Test browser integration: open the help page's section for the problem
+#. link after the note that a failed video look-up used the system's yt-dlp: opens the help page that explains how MDM updates its own helpers
+#. link in the browser's video menu, after the note that a failed look-up used the system's yt-dlp: opens the help page that explains how MDM updates its own helpers
 	How to fix it	How to fix it
 #. text in the Download video window; text in videolookup.rs; text in videophone.rs
 #. link after the note that YouTube needs a JavaScript runtime: opens the help page that says how to install Node.js or Deno
@@ -6551,6 +6556,9 @@
 #. text in a download's progress window
 #. legend: pieces partly downloaded
 	Some	Some
+#. message or event log entry in the main window
+#. event log entry: a finished torrent's files changed or were deleted, so it needed to download again; MDM stopped it instead of downloading unseen, and Resume downloads what is missing
+	Some of its files are missing or changed: stopped, so nothing downloads without you. Resume downloads them again.	Some of its files are missing or changed: stopped, so nothing downloads without you. Resume downloads them again.
 #. text in archtest.rs
 #. why a split archive (in several files, its volumes) isn't tested yet, in "{name} isn't complete ({why})": some of its files are still downloading or waiting in the list
 	some of its volumes are still downloading	some of its volumes are still downloading
@@ -7205,9 +7213,17 @@
 	The download limit ({mb} MBytes every {hours} hours) has been reached.	The download limit ({mb} MBytes every {hours} hours) has been reached.
 #. text in errors.rs
 	the download link has expired (refresh the download address)	the download link has expired (refresh the download address)
+#. text in store.rs
+	The download list can't be read. An earlier copy is open; changes aren't saved until it can be.	The download list can't be read. An earlier copy is open; changes aren't saved until it can be.
+#. text in store.rs
+	The download list can't be read. MDM starts with an empty list and doesn't save over the real one.	The download list can't be read. MDM starts with an empty list and doesn't save over the real one.
 #. message or event log entry in the main window
 #. {error} = an error message (keep the braces as they are)
 	The download list could not be saved: {error}. Changes are kept while MDM runs.	The download list could not be saved: {error}. Changes are kept while MDM runs.
+#. text in store.rs
+	The download list was damaged and no earlier copy could be read. MDM starts with an empty list; the damaged one is kept as {file}.	The download list was damaged and no earlier copy could be read. MDM starts with an empty list; the damaged one is kept as {file}.
+#. text in store.rs
+	The download list was damaged. An earlier copy is open; the damaged one is kept as {file}.	The download list was damaged. An earlier copy is open; the damaged one is kept as {file}.
 #. text in the Help menu's windows (About, updates, shortcuts, Tell a friend); text in phoneoptions.rs
 	The download manager you already know, rebuilt to be faster. Free and open source under the GNU GPL, version 3 or later. Videos are found by yt-dlp; torrents run on librqbit.	The download manager you already know, rebuilt to be faster. Free and open source under the GNU GPL, version 3 or later. Videos are found by yt-dlp; torrents run on librqbit.
 #. text in errors.rs
@@ -8396,8 +8412,9 @@
 	Use existing torrent files	Use existing torrent files
 #. checkbox in the Options window; text in settingsnames.rs
 	Use FTP in PASV mode	Use FTP in PASV mode
-#. text in helpers.rs
+#. text in helpers.rs; text in the Download video window
 #. Video helpers: button: go back to the copy MDM downloads and checks itself
+#. button in Download video: install MDM's own yt-dlp instead of the system's copy
 	Use MDM's own copy	Use MDM's own copy
 #. text in helpers.rs
 #. Helpers: the "Use MDM's own copy" button's name for a screen reader; {name} = the helper (yt-dlp, ffmpeg, gallery-dl)
@@ -8916,6 +8933,9 @@
 #. text in the Add torrent window
 #. Own trackers: above the multi-line box
 	Your own trackers for new public torrents, one address a line:	Your own trackers for new public torrents, one address a line:
+#. text in the Download video window
+#. in Download video and the browser's video menu: the look-up failed with an error typical of an outdated yt-dlp, and MDM ran the computer's own copy (not MDM's auto-updated copy); yt-dlp is a program name
+	Your system's yt-dlp may be out of date; MDM updates its own copy.	Your system's yt-dlp may be out of date; MDM updates its own copy.
 #. text in helpers.rs
 #. Video helpers: {path} = the system's yt-dlp, ffmpeg or gallery-dl
 	Your system's: {path}	Your system's: {path}
@@ -8952,6 +8972,9 @@
 #. text in a download's progress window
 #. progress window, a video's line: the stream is copy-protected (DRM), left to the helper program yt-dlp, which refuses it
 	yt-dlp downloads it itself: protected (DRM)	yt-dlp downloads it itself: protected (DRM)
+#. text in a download's progress window
+#. progress window, a video's line: the video site's bot check refused MDM's own downloader (and its browser-like connection), so the helper program yt-dlp downloads the video itself
+	yt-dlp downloads it itself: the site refused MDM's connection	yt-dlp downloads it itself: the site refused MDM's connection
 #. text in a download's progress window
 #. progress window, a video's line: {protocol} = a streaming protocol's short name (rtmp, rtsp, mms); MDM's own downloader doesn't speak it, so the helper program yt-dlp downloads it
 	yt-dlp downloads it itself: {protocol}	yt-dlp downloads it itself: {protocol}
@@ -10150,6 +10173,9 @@ extension	Starting...	Starting...
 #. text in the browser extension
 #. video overlay menu filter label for subtitle track selection
 extension	Subtitles	Subtitles
+#. text in the browser extension
+#. command in the menu of the download button over a video, shown when the video has subtitles: downloads only the video's subtitles (as .srt files), no video and no sound, without opening the app's window; also the short name of that download shown on the button afterwards
+extension	Subtitles only	Subtitles only
 #. text in the browser extension
 #. link at the foot of the toolbar button's popup to the creator's GitHub Sponsors page (MDM is free; this is an optional donation)
 extension	Support MDM	Support MDM

@@ -33,7 +33,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sitei18n  # noqa: E402  (the site's languages)
@@ -77,10 +77,20 @@ REQUIRED = {
     "HowTo": ["name", "step"],
     "ItemList": ["itemListElement"],
 }
-ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$")
+ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?[0-5]\d)?)?")
 
 TITLE_MAX = 70
 DESC_MIN, DESC_MAX = 50, 170
+
+
+def iso_date(value: str) -> datetime.date | None:
+    """Check the whole timestamp, keeping its local calendar day for the sitemap comparison."""
+    if not ISO_DATE.fullmatch(value):
+        return None
+    try:
+        return datetime.datetime.fromisoformat(value).date()
+    except ValueError:
+        return None
 
 
 @dataclass
@@ -199,17 +209,11 @@ def read_pages(out: Path) -> dict[str, Page]:
 
 def target_of(href: str, base: str, site: str) -> tuple[str, str] | None:
     """A link to a page of this site -> (address, fragment); None for anything else."""
-    if href.startswith(site):
-        href = href[len(site):] or "/"
-    if href.startswith(("http:", "https:", "mailto:", "tel:", "javascript:", "data:", "//")):
+    origin = urlsplit(site)
+    u = urlsplit(urljoin(site + base, href))
+    if u.scheme != origin.scheme or u.netloc.lower() != origin.netloc.lower():
         return None
-    u = urlsplit(href)
-    path = u.path
-    if not path:
-        return base, unquote(u.fragment)
-    if not path.startswith("/"):
-        path = base.rsplit("/", 1)[0] + "/" + path
-    return path, unquote(u.fragment)
+    return u.path or "/", unquote(u.fragment)
 
 
 _FILES: dict[Path, set[str]] = {}
@@ -294,7 +298,7 @@ def ld_problems(node, top: bool = True) -> list[str]:
         if t == "WebSite" and node.get("potentialAction"):
             out.append("WebSite has a SearchAction but the site has no search")
         for k in ("datePublished", "dateModified", "dateCreated", "uploadDate"):
-            if k in node and not ISO_DATE.match(str(node[k])):
+            if k in node and iso_date(str(node[k])) is None:
                 out.append(f"{t} {k} isn't an ISO 8601 date: {node[k]!r}")
     for k, v in node.items():
         if isinstance(v, (dict, list)) and k != "@context":
@@ -352,9 +356,10 @@ def read_sitemaps(out: Path, site: str) -> tuple[dict[str, str], list[str]]:
                 continue
             lastmod = u.findtext(f"{SM}lastmod")
             if lastmod is not None:
-                if not ISO_DATE.match(lastmod):
+                day = iso_date(lastmod)
+                if day is None:
                     probs.append(f"{m.name}: {loc} lastmod {lastmod!r} isn't a date")
-                elif datetime.date.fromisoformat(lastmod[:10]) > today + datetime.timedelta(days=1):
+                elif day > today + datetime.timedelta(days=1):
                     probs.append(f"{m.name}: {loc} lastmod {lastmod} is in the future")
             path = loc[len(site):] or "/"
             if path in urls:

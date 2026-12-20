@@ -472,6 +472,7 @@ impl LabServer {
             .route("/dl/{token}", get(spent_once))
             .route("/assets/{file}", get(pages::asset))
             .route("/hls/master.m3u8", get(streams::hls_master))
+            .route("/hls/subs.m3u8", get(streams::hls_subs_master))
             .route("/hls/broken-audio.m3u8", get(streams::hls_broken_master))
             .route("/hls/{track}/{file}", get(streams::hls_file))
             .route("/hls-png/master.m3u8", get(streams::hls_png_master))
@@ -1009,6 +1010,7 @@ GET /page?<any of>
                    #player3), which fetches /hls/master.m3u8, /dash/manifest.mpd or
                    /dash/protected.mpd, the first variant's and the audio's playlists and every
                    segment, then sets <body data-stream=done> once all are (or error)
+    hlssubs=1      a player for /hls/subs.m3u8, the HLS stream with German subtitles (#2731)
     hlsg=SITE      a player for http://SITE/hlsg/<this page's host>/master.m3u8 (another site's
                    address for this page's stream: localhost:PORT for a page on 127.0.0.1, and
                    back), which serves it only to this page's Origin and Referer (#900)
@@ -1044,8 +1046,18 @@ STREAMS  3 segments of 4 s per track. HLS: real MPEG-TS, a grey H.264 picture (2
 GET /hls/master.m3u8   two variants (720p: 1280x720, 1280000 b/s; 360p: 640x360, 640000 b/s)
     and an audio rendition (GROUP-ID="aud"): /hls/{720p,360p,audio}/index.m3u8 -> seg0..2.ts
     of 48128, 24064, 6016 bytes (application/vnd.apple.mpegurl, video/mp2t)
+GET /hls/subs.m3u8     the same with German subtitles, a WebVTT rendition (GROUP-ID="subs"):
+    /hls/subs/de.m3u8 -> de.vtt (text/vtt, two cues), as a video site lists its subtitles (#2731)
 GET /hls/{720p,360p,audio}/long.m3u8  one track five minutes long (seg0..74.ts), to watch with
     Preview while it downloads under a rate limit (#2541); longenc.m3u8 the same, AES-128
+    (enc.m3u8: the three pieces so, with key.bin). Any of these files with coding=gzip|deflate
+    comes compressed so, with Content-Encoding (#3430); enc.m3u8 and longenc.m3u8 hand
+    key_coding=C to their key's address and seg_coding=C to their pieces' (?coding=C).
+    refuse_programs=STATUS: STATUS (empty, no cf-mitigated) unless the request carries a
+    browser's Sec-Fetch-Mode (a bot check that lets the browser-like connection through, #3370);
+    refuse=STATUS: STATUS to every request (only that file: its pieces' addresses don't carry it);
+    refuse_from=ADDRESS: either one only to a client at that address (the Linux test machine's
+    yt-dlp, sent from 127.0.0.2 with --source-address, let through where MDM isn't)
 GET /hls/broken-audio.m3u8  the same, its sound /hls/audio/broken.m3u8 -> broken0..2.ts: seeded
     bytes, no MPEG-TS, so ffmpeg can't join it with a picture (a video's failed merge)
 GET /dash/manifest.mpd  (application/dash+xml) the same tracks as Representations with a

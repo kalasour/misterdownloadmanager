@@ -887,9 +887,11 @@ async function pausedSiteOf(url) {
 }
 
 // Whether a download is on a paused site: its address, the one it started from, or its page's.
-async function onPausedSite(item, url) {
+async function onPausedSite(item, first, url, page) {
   if ((await readPausedSites()).size === 0) return false;
-  for (const u of [url, firstUrl(item), item.referrer, item.page]) if (u && (await pausedSiteOf(u))) return true;
+  // The download's referrer and its page both count, as before; `page` adds the browser's
+  // source when the link hid its referrer.
+  for (const u of [url, first, item.referrer, item.page, page]) if (u && (await pausedSiteOf(u))) return true;
   return false;
 }
 
@@ -1188,6 +1190,19 @@ const PAGE_LOADS = ["main_frame", "sub_frame", "object"];
 // only the host's home, its download coming from another of its servers).
 const startedFrom = new Map();
 
+// A link can suppress the Referer header. For site rules only, use the initiating
+// page the browser identified, never a guess from the active tab or a new Referer.
+function pageForSiteRules(item, first, url) {
+  if (item.referrer || item.page) return item.referrer || item.page;
+  for (const u of [first, url]) {
+    const seen = startedFrom.get(u);
+    if (seen && Date.now() - seen.at < 120000 && seen.source && seen.source.incognito === Boolean(item.incognito)) {
+      return seen.source.url;
+    }
+  }
+  return "";
+}
+
 // The web page tab `tabId` shows, else (a tab just opened for a link, still blank) the one of the
 // tab that opened it; null when neither shows one (`pageOf` checks it isn't the file itself).
 async function tabPage(tabId) {
@@ -1210,13 +1225,22 @@ if (ext.webRequest) {
   ext.webRequest.onBeforeRequest.addListener(
     (d) => {
       forget(startedFrom, 120000);
-      if (!startedFrom.has(d.url)) {
+      // The downloads API gives us URLs, not webRequest ids. A new request for the
+      // same URL must not inherit the previous page, form or redirect. Redirects
+      // within this request keep their id, including a POST followed by a 303.
+      const previous = startedFrom.get(d.url);
+      if (!previous || previous.id !== d.requestId) {
+        posts.delete(d.url);
+        if (redirected.get(d.url)?.id !== d.requestId) redirected.delete(d.url);
         const page = d.originUrl || d.documentUrl || "";
-        const seen = { page, tabId: d.tabId, at: Date.now() };
+        const seen = { id: d.requestId, page, tabId: d.tabId, at: Date.now() };
         // No page named (Chromium): its tab's, now, before the load can close or leave it.
         if (!page && d.tabId >= 0) seen.tab = tabPage(d.tabId);
         startedFrom.set(d.url, seen);
       }
+      // Refresh even when another page links to the same file.
+      const source = d.originUrl || d.documentUrl || d.initiator;
+      startedFrom.get(d.url).source = source ? { url: source, incognito: Boolean(d.incognito) } : null;
       if (d.method !== "POST") return;
       forget(posts, 120000);
       posts.set(d.url, { ...formBody(d), at: Date.now(), id: d.requestId });
@@ -1270,7 +1294,7 @@ if (ext.webRequest && ext.webRequest.onBeforeRedirect) {
       const before = redirected.get(d.url) || {};
       const first = before.from || d.url;
       const hops = before.from ? [...(before.hops || []), d.url].slice(-HOPS_MAX) : [];
-      redirected.set(d.redirectUrl, { from: first, hops, at: Date.now() });
+      redirected.set(d.redirectUrl, { id: d.requestId, from: first, hops, at: Date.now() });
     },
     { urls: ["<all_urls>"], types: PAGE_LOADS },
   );
@@ -3256,8 +3280,9 @@ async function candidate(item, url, clicked = false) {
   if (!/^https?:/i.test(url)) return null; // blob:, data:, file: stay the browser's
   const { paused } = await ext.storage.local.get({ paused: false });
   if (paused) return null;
-  if (await onPausedSite(item, url)) return null; // the popup's "Pause on this site" (#2741)
   const first = firstUrl(item);
+  const page = pageForSiteRules(item, first, url);
+  if (await onPausedSite(item, first, url, page)) return null; // the popup's "Pause on this site" (#2741)
   if (altClicked(item, url, first, clicked) || postOf(first) === null) return null; // Alt; a form not to post again
   if (DRIVE_PRINT_PDF.test(first) || DRIVE_PRINT_PDF.test(url)) return null;
   if (colabRuntimeProxy(first, url)) return null;
@@ -3268,7 +3293,7 @@ async function candidate(item, url, clicked = false) {
   const name = (item.filename || "").split(/[\\/]/).pop() || url.split(/[?#]/)[0].split("/").pop() || "";
   const left = (why) => ({ left: why, name });
   if (!r.capture) return left(r.captureOff || "browser");
-  const by = excludedBy(r, first) || excludedBy(r, url) || (pageListed(r, item.referrer) ? "site" : "");
+  const by = excludedBy(r, first) || excludedBy(r, url) || (pageListed(r, page) ? "site" : "");
   if (by) return left(by);
   const type = extensionOf(name);
   if (!type || !typePatterns(r.types).some((p) => p.test(type))) return left("file-type");
@@ -3341,9 +3366,9 @@ async function link(url, referrer, incognito, name) {
   // What the browser opens itself (a PDF, a song) is taken only when Options say so (`opened`,
   // "Also take files the browser would open"), as in the other browsers.
   const r = await currentRules();
-  const type = extensionOf(name || url.split(/[?#]/)[0]).toUpperCase();
-  if (r && r.opened === false && OPENED[type]) return { taken: false };
   const filename = name || addressName(url);
+  const type = extensionOf(filename).toUpperCase();
+  if (r && r.opened === false && OPENED[type]) return { taken: false };
   const item = { url, referrer, page: referrer, incognito, ...(filename ? { filename } : {}) };
   const c = await candidate(item, url, true).catch(() => null);
   if (!c || c.left) {
@@ -3619,8 +3644,8 @@ const HEADER_CONDITIONS = 128;
 function openedMimes(r) {
   if (!r || !r.capture || !r.opened) return [];
   if (!FIREFOX && !SAFARI && chromiumMajor() < HEADER_CONDITIONS) return [];
-  const listed = new Set(r.types.split(/\s+/).map((s) => s.toUpperCase()));
-  return [...new Set(Object.entries(OPENED).flatMap(([k, m]) => (listed.has(k) ? m : [])))];
+  const patterns = typePatterns(r.types);
+  return [...new Set(Object.entries(OPENED).flatMap(([type, mimes]) => (patterns.some((p) => p.test(type)) ? mimes : [])))];
 }
 
 async function syncOpenedRule() {
@@ -3833,8 +3858,11 @@ function answerFile(d) {
     }
   }
   name = name.split(/[\\/]/).pop() || "";
-  // The size the file will have: the length of an answer that isn't compressed on the way.
-  const size = get("content-encoding") ? 0 : Number(get("content-length")) || 0;
+  // As in the engine's coding::codings, identity leaves the length unchanged. A coding in
+  // any Content-Encoding field makes the wire length unreliable for Options' minimum size.
+  const coded = headers.some((h) => h.name.toLowerCase() === "content-encoding"
+    && (h.value || "").split(",").some((part) => part.trim() && part.trim().toLowerCase() !== "identity"));
+  const size = coded ? 0 : Number(get("content-length")) || 0;
   return { name, size, mime, opened };
 }
 
@@ -4714,6 +4742,8 @@ async function videoPick(m, sender) {
       ...(tab.cookieStoreId ? { storeId: tab.cookieStoreId } : {}),
       ...(typeof m.subLang === "string" ? { subLang: m.subLang } : {}),
       ...(typeof m.subAuto === "boolean" ? { subAuto: m.subAuto } : {}),
+      // The menu's Subtitles only (#2731).
+      ...(m.subsOnly === true ? { subsOnly: true } : {}),
     },
     private: Boolean(tab.incognito),
   });

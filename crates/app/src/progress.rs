@@ -690,11 +690,16 @@ impl Progress {
             .with_icon(crate::app_icon())
             .with_maximize_button(false);
         let phone = crate::app::phone::active(ctx);
+        // A new window waits while the graphics card finishes MDM's earlier work: making it
+        // would hold the window thread until then (#3345). It opens in a later pass.
+        if !phone && !crate::renderer::window_may_open(ctx, vid) {
+            return Action::None;
+        }
         // In the stack of download windows (#3020), at the size it opens with, with room kept
         // below for its details (Show details never takes it past the screen's edge or over the
         // window under it).
         let grow = (412.0 + drop + torrent_drop(item) - body[1]).max(0.0);
-        if let Some(p) = crate::dialogs::place(ctx, key, shown, Some(grow)) {
+        if let Some(p) = crate::dialogs::place(ctx, key, shown, Some(("progress", grow))) {
             builder = builder.with_position(p);
         }
         // Minimize hides it in the notification area when asked (and a tray can bring it back).
@@ -3072,6 +3077,11 @@ fn helper_line(why: &mdm_tools::streams::Helper) -> String {
         }
         // i18n: progress window, a video's line: the helper program yt-dlp gave no address MDM's own downloader could use
         Helper::NoAddress => crate::i18n::t("yt-dlp downloads it itself").to_owned(),
+        Helper::Refused(_) => {
+            // i18n: progress window, a video's line: the video site's bot check refused MDM's own downloader (and its browser-like connection), so the helper program yt-dlp downloads the video itself
+            crate::i18n::t("yt-dlp downloads it itself: the site refused MDM's connection")
+                .to_owned()
+        }
     }
 }
 
