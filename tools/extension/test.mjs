@@ -2372,12 +2372,13 @@ const MPD = (protect) => `<?xml version="1.0"?>
   assert.deepEqual(
     media.map((m) => m.url),
     [
-      "https://cdn.test/v/master.m3u8",
-      "https://cdn.test/d/manifest.mpd",
-      "https://drm.test/p/manifest.mpd",
-      "https://locked.test/l/master.m3u8",
-      "https://fair.test/f/master.m3u8",
+      // Streams newest first (fork); files keep the order seen after them.
       "https://aes.test/a/index.m3u8",
+      "https://fair.test/f/master.m3u8",
+      "https://locked.test/l/master.m3u8",
+      "https://drm.test/p/manifest.mpd",
+      "https://cdn.test/d/manifest.mpd",
+      "https://cdn.test/v/master.m3u8",
       "https://files.test/movie.mp4",
       "https://files.test/song.mp3?x=1",
       "https://files.test/whole.webm",
@@ -2547,8 +2548,8 @@ const MPD = (protect) => `<?xml version="1.0"?>
   ok("media names: the extension's are the engine's (types, scripts, cases)");
 }
 {
-  // Bounded: a page loading file after file keeps at most 60 per tab, its first stream (the one
-  // the button sends) included; at most 50 tabs.
+  // Bounded: a page loading file after file keeps at most 60 per tab, its kept stream (the one
+  // the button may send) included; at most 50 tabs.
   served = {};
   const { api, listeners } = fakeApi({ firefox: true, frames: { 0: { href: "https://live.test/", players: [] } } });
   load(api, true);
@@ -2579,6 +2580,69 @@ const MPD = (protect) => `<?xml version="1.0"?>
   assert.deepEqual([v.url, v.referrer, v.src], ["https://emb.test/player/1", "https://blog.test/post", "https://emb.test/e/master.m3u8"]);
   assert.deepEqual([v.sourcePage, v.title], ["https://blog.test/post", "Post"], "the tab's page as the source page, its title the name");
   ok("media list: a frame's stream goes with the frame's page");
+}
+// Fork: ad-gated unlock and media-list order.
+// (a) placeholder then real stream for the same frame after STREAM_REPLACE_MS → newest wins.
+// (b) two streams in one burst → first still wins.
+// (c) popup lists streams newest first.
+{
+  const AD = "https://cdn.ad.test/pre/master.m3u8";
+  const REAL = "https://cdn.stream.test/v/abc/master.m3u8";
+  const REAL_VAR = "https://cdn.stream.test/v/abc/720p.m3u8";
+  const BURST_A = "https://cdn.burst.test/a/index.m3u8";
+  const BURST_B = "https://cdn.burst.test/b/master.m3u8";
+  served = {
+    [AD]: { body: "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=640x360\n360.m3u8\n" },
+    [REAL]: { body: "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\n720p.m3u8\n" },
+    [REAL_VAR]: { body: "#EXTM3U\n#EXTINF:6.0,\ns0.ts\n#EXT-X-ENDLIST\n" },
+    [BURST_A]: { body: "#EXTM3U\n#EXTINF:4.0,\na.ts\n#EXT-X-ENDLIST\n" },
+    [BURST_B]: { body: "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\n720p.m3u8\n" },
+  };
+  const frames = { 2: { href: "https://voe.test/e/1", players: [{ src: "blob:https://voe.test/1", w: 1280, h: 720, duration: 120, drm: false }] } };
+  const tabs = { 11: { id: 11, url: "https://watch.test/ep/1", title: "Episode 1" } };
+  const { api, calls, listeners } = fakeApi({ firefox: false, frames, tabs });
+  load(api, false);
+  const sender = { id: "ours", url: "https://voe.test/e/1", frameId: 2, tab: { id: 11, url: "https://watch.test/ep/1", title: "Episode 1" } };
+  const send = (m) => new Promise((r) => listeners.message(m, sender, r));
+
+  // (b) same burst: first wins (several players / master+variants load together).
+  listeners.responseStarted({ tabId: 11, frameId: 2, url: BURST_A, responseHeaders: [{ name: "Content-Type", value: "application/vnd.apple.mpegurl" }] });
+  listeners.responseStarted({ tabId: 11, frameId: 2, url: BURST_B, responseHeaders: [{ name: "Content-Type", value: "application/vnd.apple.mpegurl" }] });
+  await settle();
+  await send({ type: "video", src: "" });
+  assert.equal(natives(calls).filter((m) => m.video).pop().src, BURST_A, "same burst: first stream still wins");
+
+  // Fresh tab media for (a)/(c): navigate away and back.
+  listeners.tabUpdated(11, { url: "https://elsewhere.test/" });
+  listeners.tabUpdated(11, { url: "https://watch.test/ep/1" });
+  await settle();
+  calls.length = 0;
+
+  // (a) placeholder, then real after STREAM_REPLACE_MS.
+  listeners.responseStarted({ tabId: 11, frameId: 2, url: AD, responseHeaders: [{ name: "Content-Type", value: "application/vnd.apple.mpegurl" }] });
+  await settle();
+  await send({ type: "video", src: "" });
+  assert.equal(natives(calls).filter((m) => m.video).pop().src, AD, "before unlock: the only stream so far");
+  await new Promise((r) => setTimeout(r, 1600));
+  listeners.responseStarted({ tabId: 11, frameId: 2, url: REAL, responseHeaders: [{ name: "Content-Type", value: "application/vnd.apple.mpegurl" }] });
+  listeners.responseStarted({ tabId: 11, frameId: 2, url: REAL_VAR, responseHeaders: [{ name: "Content-Type", value: "application/vnd.apple.mpegurl" }] });
+  await settle();
+  await send({ type: "video", src: "" });
+  assert.equal(natives(calls).filter((m) => m.video).pop().src, REAL, "after unlock: newest master, not the ad stream");
+  await listeners.menu(
+    { menuItemId: "mdm-link", srcUrl: "blob:https://voe.test/1", frameId: 2, frameUrl: "https://voe.test/e/1", pageUrl: "https://watch.test/ep/1" },
+    { id: 11, incognito: false, title: "Episode 1" },
+  );
+  await settle();
+  assert.equal(natives(calls).filter((x) => x.video).pop().src, REAL, "right-click on the player: newest stream");
+
+  // (c) popup: streams newest first (REAL before AD; variants folded into REAL).
+  const { media: listed } = await popupAsk(listeners, { type: "media", tab: 11 });
+  const hls = listed.filter((m) => m.kind === "hls").map((m) => m.url);
+  assert.deepEqual(hls[0], REAL, "media list: newest stream first");
+  assert.ok(hls.includes(AD), "media list: older stream still listed for manual pick");
+  assert.ok(hls.indexOf(REAL) < hls.indexOf(AD), "media list: real before placeholder");
+  ok("streams: newest after unlock; first in burst; media list newest first");
 }
 {
   // #900: what the browser sent with a stream (its Referer, Origin and Cookie; Chromium shows
@@ -2772,13 +2836,14 @@ const MPD = (protect) => `<?xml version="1.0"?>
   assert.deepEqual(
     media.map((m) => [m.kind, m.url]),
     [
-      ["hls", PL],
+      // Fork: streams newest first (DASH was noted after the HLS master).
       ["dash", DASH],
+      ["hls", PL],
     ],
     "the manifests become streams (the variant inside its master); the rest stays unlisted",
   );
-  assert.deepEqual(media[0].heights, [720]);
-  assert.deepEqual([media[1].heights, media[1].duration], [[1080, 480], 90]);
+  assert.deepEqual([media[0].heights, media[0].duration], [[1080, 480], 90]);
+  assert.deepEqual(media[1].heights, [720]);
   const sniffed = new Set(fetched.map(([u]) => u));
   for (const u of [PL, PL_720, DASH, CONFIG, FEED, LONG]) assert.ok(sniffed.has(u), `read: ${u}`);
   for (const u of ["https://cdn.test/p/huge", "https://cdn.test/p/part", "https://cdn.test/p/el", "https://cdn.test/p/page", "https://cdn.test/p/api"]) {

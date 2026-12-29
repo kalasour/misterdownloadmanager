@@ -23,9 +23,11 @@ here, update this file in the same commit.
 | 1 | HLS segments disguised as images (fake PNG/JPEG headers) are repaired | tools crate, labserver | ab96b24e, 44af6b35, 6581dede, merge of v0.6.0 |
 | 2 | Videos from embedded players: tab title as the name, the tab's page saved and shown | extension, nmhost, ipc, app | 32987e5a, f378a289, d46c672c, merge of v0.6.0 |
 | 3 | Streams from the toolbar's media list and right-clicked .m3u8 links also keep the tab's page | extension, nmhost/app tests | 643e23b8, merge of v0.6.0 |
+| 4 | Ad-gated players: newest stream after unlock (no page refresh) | extension | (this commit) |
 
-Changelog lines for these live in `changes/fork-hls-fake-image-headers.md` and
-`changes/fork-embed-source-page.md` (upstream's `changes/` system; never edit CHANGELOG.md).
+Changelog lines for these live in `changes/fork-hls-fake-image-headers.md`,
+`changes/fork-embed-source-page.md` and `changes/fork-newest-stream.md` (upstream's `changes/`
+system; never edit CHANGELOG.md).
 
 ---
 
@@ -183,6 +185,52 @@ None.
 - [ ] `grep -n sourcePage extension/background.js` shows it in `mediaDownload`, both context-menu branches, `videoTarget`, `videoLookup` and `pageMessage`.
 - [ ] `node tools/extension/test.mjs` passes.
 - [ ] Manual: on a page with an embedded HLS player, play it, open the toolbar button → Media on this page → download the stream; name = tab title, Properties shows the tab's page.
+
+---
+
+## 4. Ad-gated players: newest stream after unlock (no page refresh)
+
+### What it does
+Some embedded players (VOE / voe.sx and mirrors, and similar ad-gated hosts) do not give the real
+content URL at first. They load a placeholder or ad stream; after the user opens ads in new tabs
+a few times (or presses play), they fetch the real HLS `.m3u8` / `.mp4`. Upstream remembered the
+**first** stream each frame loaded (`streamOf`), so the floating Download video button, quality
+menu, right-click Download video, and the popup's media list kept the old URL until a refresh.
+
+The fork:
+- **`STREAM_REPLACE_MS` (1500):** streams for the same frame within ~1.5s of the first count as one
+  burst — the first still wins (upstream multi-player / master+variants behaviour, #3244). A
+  stream that arrives later for that frame supersedes it for `streamOf` / `streamFor` /
+  `videoTarget` and the blob/MediaSource right-click path.
+- **`capMedia`:** keeps each frame's first and newest stream when trimming the tab list.
+- **`mediaList`:** lists streams newest first (then non-stream files in order seen) so the real
+  link is at the top for manual pick; older streams stay listed.
+- **`video.js` `onLoadStart`:** clears the short-lived `pageStream` / `pageStreamAt` cache so a
+  player that reloads after ads does not reuse a stale scraped link.
+
+### Commits
+- (this commit) Prefer newest stream after ad-gated unlock; media list newest first
+
+### Files, functions and fields
+- `extension/background.js`: `STREAM_REPLACE_MS`, `streamOf`, `capMedia`, `mediaList`.
+- `extension/video.js`: `onLoadStart` clears `pageStreamAt`.
+- `tools/extension/test.mjs`: "streams: newest after unlock; first in burst; media list newest first".
+
+### New dependencies
+None.
+
+### Tests that guard it
+- `tools/extension/test.mjs`: the fork block above (button, right-click, burst, popup order).
+
+### How to verify after an upstream merge
+- [ ] `grep -n 'STREAM_REPLACE_MS\|function streamOf' extension/background.js` still shows the
+  threshold and burst-vs-unlock logic (not only `list.find` for the first stream).
+- [ ] `grep -n 'pageStreamAt = { t: 0' extension/video.js` shows the clear in `onLoadStart`.
+- [ ] `grep -n 'streamRows\|newest first' extension/background.js` shows `mediaList` ordering.
+- [ ] Check whether upstream fixed the same bug; if so, compare and drop or rebase ours.
+- [ ] `node tools/extension/test.mjs` passes (includes the ad-gated unlock checks and #3244).
+- [ ] Manual: on a VOE (or similar) embed, unlock the real stream without refreshing; the button /
+  right-click / Media on this page use the real `.m3u8`, with the newest at the top of the list.
 
 ---
 

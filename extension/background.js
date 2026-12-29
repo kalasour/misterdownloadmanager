@@ -1564,13 +1564,19 @@ function fromPage(ref, page) {
 // What the tab's pages loaded that can be downloaded, per tab, in the order seen: streams'
 // manifests (HLS .m3u8, DASH .mpd; a master playlist comes before its variants) and plain video
 // and sound files (a <video>'s or <audio>'s own file, or a large whole file a player fetched). The
-// popup lists them (`mediaList`); the download button over a video sends the stream its frame
-// loaded first (`streamOf`): a player that plays from a blob: has no address of its own, and
-// yt-dlp reads the manifest (qualities, separate audio). Segments and byte ranges are pieces of a
-// stream, never listed. Bounded: MEDIA_MAX per tab, MEDIA_TABS tabs; forgotten when the tab goes
-// to another page or closes.
+// popup lists them (`mediaList`, streams newest first); the download button over a video sends
+// the stream its frame loaded (`streamOf`): same-burst loads keep the first; a later unlock after
+// STREAM_REPLACE_MS uses the newest. A player that plays from a blob: has no address of its own,
+// and yt-dlp reads the manifest (qualities, separate audio). Segments and byte ranges are pieces
+// of a stream, never listed. Bounded: MEDIA_MAX per tab, MEDIA_TABS tabs; forgotten when the tab
+// goes to another page or closes.
 const media = new Map(); // tab id -> {page, items: [{url, kind, frameId, mime, size, at, info}], ranged, maybe, frames}
 const MEDIA_MAX = 60;
+// How long after a frame's first stream a later independent one replaces it for the button
+// (`streamOf`). Masters/variants and several players of one page load together within this window
+// (keep the first, as upstream). Ad-gated embeds (VOE and similar) fetch the real manifest only
+// after the user opens ads, seconds later: that newest stream must win without a page refresh.
+const STREAM_REPLACE_MS = 1500;
 // Whole files a player fetched in ranges (#1092), kept per tab apart from the list.
 const RANGED_MAX = 40;
 const MEDIA_TABS = 50;
@@ -1725,19 +1731,26 @@ function folderOf(url) {
 
 // A tab's list over MEDIA_MAX, cut in place: a page's own short sounds go first, the oldest first
 // (#3572: 60 pronunciations played on a dictionary's page never push its video out); then the
-// oldest of the rest, but each frame's first stream stays (the button sends it).
+// oldest of the rest, but each frame's first and newest stream stay (`streamOf` may send either).
 function capMedia(items) {
   while (items.length > MEDIA_MAX) {
     let i = items.findIndex(pageSound);
     if (i < 0) {
-      const firsts = new Set();
-      i = items.findIndex((it) => {
-        if (!isStream(it) || firsts.has(it.frameId)) return true;
-        firsts.add(it.frameId);
-        return false;
+      const keep = new Set();
+      const seen = new Set();
+      const lasts = new Map();
+      items.forEach((it, idx) => {
+        if (!isStream(it)) return;
+        if (!seen.has(it.frameId)) {
+          seen.add(it.frameId);
+          keep.add(idx);
+        }
+        lasts.set(it.frameId, idx);
       });
+      for (const idx of lasts.values()) keep.add(idx);
+      i = items.findIndex((_, idx) => !keep.has(idx));
     }
-    // Nothing may go without taking a frame's first stream: the cap gives way.
+    // Nothing may go without taking a frame's kept streams: the cap gives way.
     if (i < 0) break;
     items.splice(i, 1);
   }
@@ -2044,18 +2057,34 @@ const mediaBack = session
       .catch(() => {})
   : Promise.resolve();
 
-// The stream a frame's player loaded first (its master playlist), else the tab's.
+// The stream a frame's player loaded: its first in a load burst (within STREAM_REPLACE_MS), else a
+// later independent one after an ad-gated unlock. A master still stands for its own variants.
 function streamOf(sender) {
   const all = ((sender.tab && media.get(sender.tab.id)) || { items: [] }).items.filter(isStream);
   // A playlist read as trick-play (I-frames only) is a player's hover preview, never the video:
   // with nothing else there, no stream is known.
   const list = all.filter((s) => !(s.info && s.info.frames));
-  const first = list.find((s) => s.frameId === sender.frameId) || list[0];
-  if (!first) return "";
+  const framed = list.filter((s) => s.frameId === sender.frameId);
+  const pickFrom = framed.length ? framed : list;
+  if (!pickFrom.length) return "";
+  const first = pickFrom[0];
+  const latest = pickFrom[pickFrom.length - 1];
+  // Same burst (several players, or master then variants): the first, as before. Later unlock: newest.
+  const chosen = latest !== first && (latest.at || 0) - (first.at || 0) > STREAM_REPLACE_MS ? latest : first;
+  const p = pathOf(chosen.url);
   // The master playlist that names it stands for it (every quality); another one is another video's.
-  const p = pathOf(first.url);
-  const master = list.find((s) => s !== first && s.info && !s.info.failed && s.info.children.includes(p));
-  return (master || first).url;
+  const master = list.find((s) => s !== chosen && s.info && !s.info.failed && s.info.children.includes(p));
+  if (master) return master.url;
+  // Same burst: the first stream is enough (unread variants stay under it via order seen).
+  if (chosen === first) return chosen.url;
+  // After unlock: unread, prefer an earlier same-folder manifest from the unlock burst (new master).
+  const folderMaster = pickFrom.find((s) => {
+    if (s === chosen || (s.at || 0) > (chosen.at || 0)) return false;
+    if ((chosen.at || 0) - (s.at || 0) > STREAM_REPLACE_MS) return false;
+    const folder = folderOf(s.url);
+    return folder && pathOf(s.url) !== p && p.startsWith(folder);
+  });
+  return (folderMaster || chosen).url;
 }
 
 // How many playlists `streamFor` reads at most to find one that is no preview.
@@ -2238,16 +2267,31 @@ async function mediaList(tabId) {
   const out = [];
   const shown = [];
   const from = await listedFrom();
-  for (const it of tab.items) {
+  // Fork: streams newest first (ad-gated unlock: the real link at the top for manual pick), then
+  // non-stream items in the order seen. Tie-break by index so a later-seen stream wins when `at`
+  // matches. Variants are detected against the whole tab (not only already-shown rows) so a
+  // newer variant is not listed above its earlier master.
+  const indexed = tab.items.map((it, i) => ({ it, i }));
+  const streamRows = indexed.filter((x) => isStream(x.it)).sort((a, b) => (b.it.at || 0) - (a.it.at || 0) || b.i - a.i);
+  const otherRows = indexed.filter((x) => !isStream(x.it));
+  for (const { it, i: itemIndex } of [...streamRows, ...otherRows]) {
     // Shorter than MDM's minimum (#3572).
     if (it.played > 0 && it.played < from) continue;
-    // A variant of a master playlist listed already: it names it, or (unread) the variant is in
-    // its folder or below.
     const p = pathOf(it.url);
-    const variantOf = (s) =>
-      s.info && !s.info.failed ? s.info.children.includes(p) : s.frameId === it.frameId && folderOf(s.url) && p.startsWith(folderOf(s.url));
-    if (it.kind === "hls" && shown.some((s) => s.kind === "hls" && variantOf(s))) continue;
-    if (it.kind === "sub" && shown.some((s) => isStream(s) && s.info && !s.info.failed && s.info.children.includes(p))) continue;
+    // A variant of a master: its info.children, or (unread) a same-folder stream seen earlier.
+    const hlsVariantOf = (s) => {
+      if (s.info && !s.info.failed) return s.info.children.includes(p);
+      if (s.frameId !== it.frameId) return false;
+      const folder = folderOf(s.url);
+      return Boolean(folder && p.startsWith(folder));
+    };
+    if (
+      it.kind === "hls" &&
+      tab.items.some((s, si) => s !== it && s.kind === "hls" && (s.info && !s.info.failed ? hlsVariantOf(s) : si < itemIndex && hlsVariantOf(s)))
+    ) {
+      continue;
+    }
+    if (it.kind === "sub" && tab.items.some((s) => isStream(s) && s.info && !s.info.failed && s.info.children.includes(p))) continue;
     shown.push(it);
     const frame = frames[it.frameId] || { players: [] };
     const player = frame.players.find((v) => v.src === it.url);

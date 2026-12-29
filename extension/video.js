@@ -2154,7 +2154,12 @@ button:focus-visible { outline: none; }
   // one that began before this script ran.
   const began = new WeakMap();
   const onLoadStart = (e) => {
-    if (e.target instanceof HTMLMediaElement) began.set(e.target, Date.now());
+    if (e.target instanceof HTMLMediaElement) {
+      began.set(e.target, Date.now());
+      // Fork: a player that swaps its source after ads (or any new load) must not keep a stream
+      // address the page wrote earlier; pageStream is re-read on the next look-up.
+      pageStreamAt = { t: 0, href: "", url: "" };
+    }
   };
 
   // An element's shadow root, closed ones too: a player built as a web component may close its
