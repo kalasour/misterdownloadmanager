@@ -18,7 +18,7 @@ Exceptions, each with its reason:
 A rule of level "warning" (security-wording) is reported and never fails the run.
 
 The pull request's description (Verified / Not verified lines, ROADMAP.md, the changelog's
-entry in changes/, no private path: private_paths() below) is checked by
+entry in changes/ and the roadmap's in roadmap/, no private path: private_paths() below) is checked by
 tools/ci/pr_body.py; new rows of the translation catalogs that only copy the English
 by tools/i18n/reviewed_guard.py. Standard library only. Tests: tools/ci/tests/test_lint_rules.py.
 """
@@ -32,6 +32,7 @@ import posixpath
 import re
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
@@ -45,6 +46,10 @@ try:
     import changelog as mdm_changelog  # noqa: E402
 except ImportError:  # only the changelog rule needs it, and says so
     mdm_changelog = None
+try:
+    import roadmap as mdm_roadmap  # noqa: E402  (tools/release/roadmap.py, found the same way)
+except ImportError:  # only the roadmap rules need it, and say so
+    mdm_roadmap = None
 
 ALLOWLIST = "tools/ci/lint_allowlist.txt"
 # The checker and its tests quote the very patterns they look for.
@@ -782,7 +787,7 @@ SECURITY_WORDS = re.compile(
     r"(?i)\b(?:vulnerab\w*|exploit\w*|CVE-\d+-\d+|RCE|remote code execution|\w*injection"
     r"|bypass(?!\s+list)\w*|XSS|CSRF|SSRF|(?:path|directory) traversal|privilege escalation"
     r"|arbitrary (?:code|file))\b")
-CHANGELOG_PATH = re.compile(r"^(?:CHANGELOG\.md|changes/.+)$")
+CHANGELOG_PATH = re.compile(r"^(?:CHANGELOG\.md|(?:changes|roadmap)/.+)$")
 
 
 def check_security_wording(tree: Tree) -> Iterator[Finding]:
@@ -793,7 +798,7 @@ def check_security_wording(tree: Tree) -> Iterator[Finding]:
         for n in sorted(added):
             if n <= len(lines) and (m := SECURITY_WORDS.search(lines[n - 1])):
                 yield Finding("security-wording", path, n,
-                              f"a changelog line says \"{m.group(0)}\"", lines[n - 1])
+                              f"a changelog or roadmap line says \"{m.group(0)}\"", lines[n - 1])
 
 
 # ---- #24 untranslated text joined to translated text keeps its direction (diff) -----------------
@@ -957,15 +962,11 @@ def check_doc_links(tree: Tree) -> Iterator[Finding]:
 
 # ---- #24 the changelog's entries are files in changes/ ------------------------------------------
 
-FRAGMENT_WHERE = re.compile(r"^changes/[^:\s]+?:(?:(\d+):)?\s*")
+FRAGMENT_WHERE = re.compile(r"^(?:changes|roadmap)/[^:\s]+?:(?:(\d+):)?\s*")
 
 
-def check_changelog(tree: Tree) -> Iterator[Finding]:
-    if mdm_changelog is None:
-        yield Finding("changelog", "tools/release/changelog.py", 0,
-                      "the changelog's reader isn't there (nor beside lint_rules.py)")
-        return
-    folder = mdm_changelog.FOLDER + "/"
+def check_fragments(tree: Tree, rule: str, folder: str, parse: Callable) -> Iterator[Finding]:
+    """The files of a folder of fragments, each read by `parse(name, text)`."""
     for path in tree.paths():
         if not path.startswith(folder):
             continue
@@ -973,20 +974,29 @@ def check_changelog(tree: Tree) -> Iterator[Finding]:
         if name in mdm_changelog.NOT_FRAGMENTS:
             continue
         if "/" in name:
-            yield Finding("changelog", path, 0, f"a file in a folder of {folder}; fragments sit "
+            yield Finding(rule, path, 0, f"a file in a folder of {folder}; fragments sit "
                           f"directly in {folder}", name)
             continue
         text = tree.text(path)
         if text is None:
-            yield Finding("changelog", path, 0, "not a UTF-8 text file", name)
+            yield Finding(rule, path, 0, "not a UTF-8 text file", name)
             continue
         try:
-            mdm_changelog.parse_fragment(name, text)
+            parse(name, text)
         except mdm_changelog.FragmentError as e:
             m = FRAGMENT_WHERE.match(str(e))
             n = int(m.group(1)) if m and m.group(1) else 0
             what = str(e)[m.end():] if m else str(e)
-            yield Finding("changelog", path, n, what, tree.lines(path)[n - 1] if n else name)
+            yield Finding(rule, path, n, what, tree.lines(path)[n - 1] if n else name)
+
+
+def check_changelog(tree: Tree) -> Iterator[Finding]:
+    if mdm_changelog is None:
+        yield Finding("changelog", "tools/release/changelog.py", 0,
+                      "the changelog's reader isn't there (nor beside lint_rules.py)")
+        return
+    yield from check_fragments(tree, "changelog", mdm_changelog.FOLDER + "/",
+                               mdm_changelog.parse_fragment)
     text = tree.text(mdm_changelog.CHANGELOG)
     if text is None:
         return
@@ -1015,6 +1025,188 @@ def check_roadmap_cut(tree: Tree) -> Iterator[Finding]:
         if line.rstrip().endswith(", in") and not nxt.startswith("  "):
             yield Finding("roadmap-cut", "ROADMAP.md", n,
                           "an entry ends at \", in\": its area issue's line is missing", line)
+
+
+# ---- the roadmap's new lines are files in roadmap/ -----------------------------------------------
+
+
+def check_roadmap(tree: Tree) -> Iterator[Finding]:
+    if mdm_roadmap is None:
+        yield Finding("roadmap", "tools/release/roadmap.py", 0,
+                      "the roadmap's reader isn't there (nor beside lint_rules.py)")
+        return
+    yield from check_fragments(tree, "roadmap", mdm_roadmap.KIND.folder + "/",
+                               mdm_roadmap.parse_entry)
+
+
+# Only for the files the change itself adds or edits: an item that another pull request moved
+# meanwhile must not turn everyone else's checks red. `roadmap.py check` and the release read all.
+def check_roadmap_item(tree: Tree) -> Iterator[Finding]:
+    if mdm_roadmap is None:
+        return  # check_roadmap says so
+    folder = mdm_roadmap.KIND.folder + "/"
+    entries = []
+    for path in tree.paths():
+        if path.startswith(folder) and path[len(folder):] not in mdm_changelog.NOT_FRAGMENTS:
+            try:
+                entries.append(mdm_roadmap.parse_entry(path[len(folder):], tree.text(path) or ""))
+            except mdm_changelog.FragmentError:
+                pass  # check_roadmap's
+    _, problems = mdm_roadmap.resolve(tree.lines(mdm_roadmap.ROADMAP), entries)
+    for name, what in problems:
+        path = folder + name
+        if path in (tree.added or {}):
+            n = next((n for n, line in enumerate(tree.lines(path), 1)
+                      if line.startswith("Replaces:")), 0)
+            yield Finding("roadmap-item", path, n, what, name)
+
+
+# ---- a test's App and its runtime end with the test --------------------------------------------
+
+# An App never dropped, or a runtime leaked for it, keeps its threads to the end of the test run:
+# some 200 of them were 900 threads, more than a 32-bit test program has room for (12-22: main's
+# 32-bit Windows jobs, which pull requests don't run).
+KEPT_APP = re.compile(
+    r"\bManuallyDrop\s*<\s*(?:\w+\s*::\s*)*App\s*>"
+    r"|\bManuallyDrop\s*::\s*new\s*\(\s*(?:\w+\s*::\s*)*App\s*::"
+    r"|\bmem\s*::\s*forget\s*\(\s*app\s*\)")
+KEPT_RUNTIME = re.compile(
+    r"\bBox\s*::\s*leak\s*\(\s*Box\s*::\s*new\s*\(\s*(?:\w+\s*::\s*)*"
+    r"(?:Runtime\s*::\s*new\b|Builder\s*::\s*new_(?:current|multi)_thread\b)")
+
+
+def check_test_app(tree: Tree) -> Iterator[Finding]:
+    for path in tree.paths():
+        if not (path.startswith("crates/") and path.endswith(".rs")):
+            continue
+        text = tree.text(path) or ""
+        lines = text.splitlines()
+        for rx, what in ((KEPT_APP, "an App that is never dropped"),
+                         (KEPT_RUNTIME, "a runtime leaked, its threads with it")):
+            for m in rx.finditer(text):
+                n = text.count("\n", 0, m.start()) + 1
+                # Not in a comment (the match starts after one).
+                if m.group(0)[:3] in code_part(lines[n - 1]):
+                    yield Finding("test-app", path, n, what, lines[n - 1])
+
+
+# ---- a patched crate the build doesn't use ----------------------------------------------------
+
+# A dependency update can move a crate past the version its [patch] entry holds. Cargo then takes
+# the published crate, writes the patch under [[patch.unused]] and only warns: the fix the patch
+# is there for is gone, and every build and test still passes.
+
+
+def patch_source(entry: dict) -> str | None:
+    """How Cargo.lock names the source of a [patch] entry, up to its commit; None: a path's."""
+    if "git" not in entry:
+        return None
+    ref = next((f"?{k}={entry[k]}" for k in ("rev", "branch", "tag") if k in entry), "")
+    return f"git+{entry['git']}{ref}"
+
+
+def check_unused_patch(tree: Tree) -> Iterator[Finding]:
+    for lock_path in tree.paths():
+        if posixpath.basename(lock_path) != "Cargo.lock":
+            continue
+        path = posixpath.join(posixpath.dirname(lock_path), "Cargo.toml")
+        try:
+            manifest = tomllib.loads(tree.text(path) or "")
+            lock = tomllib.loads(tree.text(lock_path) or "")
+        except tomllib.TOMLDecodeError as e:
+            yield Finding("unused-patch", lock_path, 0, f"it or its Cargo.toml doesn't read: {e}")
+            continue
+        # Each patched crate: the keys that patch it, and the sources they give (a crate patched
+        # at two versions has two entries, the second renamed with `package`).
+        patched: dict[str, dict[str, str | None]] = {}
+        for entries in manifest.get("patch", {}).values():
+            for key, entry in entries.items():
+                if isinstance(entry, dict):
+                    name = entry.get("package", key)
+                    patched.setdefault(name, {})[key] = patch_source(entry)
+        lines = tree.lines(path)
+        for name, keys in patched.items():
+            used = [(p["version"], p.get("source")) for p in lock.get("package", [])
+                    if p["name"] == name]
+            sources = {s and s.split("#")[0] for _, s in used}
+            wrong = [f"{v} from {s.split('#')[0] if s else 'a folder'}" for v, s in used
+                     if (s and s.split("#")[0]) not in keys.values()]
+            for key, source in keys.items():
+                rx = re.compile(rf"""\s*["']?{re.escape(key)}["']?\s*=""")
+                # The last such line: a dependency of the same name comes before the patches.
+                n = max((i for i, line in enumerate(lines, 1) if rx.match(line)), default=0)
+                text = lines[n - 1] if n else key
+                if source not in sources:
+                    yield Finding("unused-patch", path, n,
+                                  f"`{key}` patches {name}, but {lock_path} uses "
+                                  f"{', '.join(wrong) or 'no such crate'}", text)
+                elif wrong:
+                    yield Finding("unused-patch", path, n,
+                                  f"beside the patched {name}, {lock_path} also uses "
+                                  f"{', '.join(wrong)}", text)
+
+
+# ---- a header's value made from text that isn't only ASCII --------------------------------------
+
+# reqwest and http make these from text, and refuse letters beyond ASCII from http 1.6.0 on. The
+# refusal is mostly swallowed (`if let Ok(v)`): the cookie or the header just isn't sent.
+# Not seen: text given straight to a request, `.header(name, text)`, whose type a script can't
+# tell. A reviewer looks there; four such places take text from outside: wetransfer_post in
+# crates/engine/src/download.rs, and in crates/tools/src the video's own requests (video.rs), the
+# streams' check (servers.rs) and the User-Agent list's (agents.rs).
+HEADER_TEXT = re.compile(
+    r"\bHeaderValue\s*::\s*(from_str|try_from)\b"
+    r"|\bparse\s*::\s*<\s*(?:\w+\s*::\s*)*(HeaderValue)\s*>"
+    r"|(\.\s*bearer_auth|(?<!\bself)\.\s*user_agent)\s*\(")
+ASCII_SAID = re.compile(r"""\s*\.\s*expect\s*\(\s*"ascii"\s*\)""")
+
+
+def after_call(code: str, i: int) -> int:
+    """From a call's name at i (comments and strings blanked), the index after its `)`."""
+    j = i
+    while j < len(code) and code[j].isspace():
+        j += 1
+    if j == len(code) or code[j] != "(":
+        return i  # the function itself, passed on: `.map(HeaderValue::from_str)`
+    depth = 0
+    for k in range(j, len(code)):
+        depth += {"(": 1, ")": -1}.get(code[k], 0)
+        if depth == 0:
+            return k + 1
+    return len(code)
+
+
+def check_header_text(tree: Tree) -> Iterator[Finding]:
+    files = [p for p in tree.paths() if CRATE_SRC.match(p) and not TEST_PATH.search(p)]
+    parsed, test_files = {}, set()
+    for path in files:
+        text = tree.text(path) or ""
+        lines, mods, whole = rust_test_lines(text)
+        test_files |= test_module_files(path, mods)
+        if not whole and HEADER_TEXT.search(text):
+            parsed[path] = (text, lines)
+    for path, (text, tests) in parsed.items():
+        if path in test_files:
+            continue
+        code, lines = rust_blank(text), text.splitlines()
+        for m in HEADER_TEXT.finditer(code):
+            n = code.count("\n", 0, m.start()) + 1
+            if n in tests:
+                continue
+            name = m.group(1) or m.group(2) or m.group(3).lstrip(". \n")
+            start = m.end() - 1 if m.group(3) else m.end()
+            end = after_call(code, start)
+            # What MDM writes itself says so: `.expect("ascii")`.
+            if ASCII_SAID.match(text, end):
+                continue
+            # A User-Agent given as its bytes, or written in the code.
+            given = text[start + 1:end - 1].strip()
+            if name == "user_agent" and re.search(
+                    r'^(?:concat!|b?")|\.(?:as|into)_bytes\(\)$', given):
+                continue
+            what = f"HeaderValue::{name}" if m.group(1) else f".{name}" if m.group(3) else "parse"
+            yield Finding("header-text", path, n, f"`{what}` makes a header's value from text",
+                          lines[n - 1])
 
 
 # ---- the rules --------------------------------------------------------------------------------
@@ -1091,8 +1283,21 @@ RULES = [
          "end the entry with its area issue's link and the closing parenthesis."),
     Rule("conflict-marker", check_conflict_marker,
          "a merge-conflict marker left in a file breaks it, silently in Markdown and catalogs.",
-         "resolve the conflict (only ROADMAP.md keeps both sides; changelog entries are files "
-         "in changes/, which don't collide)."),
+         "resolve the conflict (only ROADMAP.md keeps both sides; new lines are files in changes/ "
+         "and roadmap/, which don't collide)."),
+    Rule("roadmap", check_roadmap,
+         "pull requests that all wrote in ROADMAP.md collided there; each change's line is now a "
+         "file of its own in roadmap/, which a release puts in place (tools/release/roadmap.py), "
+         "so a line it can't place or that lost its end is caught here.",
+         "write the line as roadmap/<branch>.md: its section's heading (`### Done`, `### Being "
+         "built`...) and the one `- ` entry under it, without its sign, ending with its issue's "
+         "link (`python tools/release/roadmap.py new <Section>`; roadmap/README.md)."),
+    Rule("roadmap-item", check_roadmap_item,
+         "a roadmap line that replaces an item must name one item of ROADMAP.md, and no other "
+         "file may replace the same one, or the release can't put it in place.",
+         "copy the item's first words from ROADMAP.md after `Replaces:`, enough to name one item; "
+         "an item whose line is a file in roadmap/ is changed in that file.",
+         diff=True),
     Rule("changelog", check_changelog,
          "pull requests that all wrote at the top of CHANGELOG.md collided there; each change is "
          "now a file of its own in changes/, which the changelog's readers put in place "
@@ -1140,6 +1345,26 @@ RULES = [
          "point it at the file's or heading's current name (a heading's anchor is its text in "
          "lower case, spaces as dashes, punctuation dropped); links to other sites are checked "
          "weekly by the Docs workflow, never here."),
+    Rule("test-app", check_test_app,
+         "a test's App or runtime that never ends keeps its threads until the last test: "
+         "together they took all the address space of the 32-bit Windows test programs, which "
+         "run on main only.",
+         "make it with `TestApp` and `TestRuntime` (crates/app/src/testapp.rs), which end with "
+         "the test and save nothing; a runtime that must outlive its test is marked."),
+    Rule("unused-patch", check_unused_patch,
+         "Cargo takes the published crate when an update moves it past the version a [patch] "
+         "entry holds, and only warns: the fix the patch is there for is lost, and every test "
+         "still passes.",
+         "keep the crate, and those that ask for its newer version, where main has them "
+         "(`cargo update -p <crate> --precise <version>`), or move the patch to the new version; "
+         "drop the entry only once the published crate has the fix."),
+    Rule("header-text", check_header_text,
+         "a header's value made from text is refused when it holds a letter beyond ASCII (http "
+         "1.6.0), and browsers, sites and people do use such letters: the cookie or header is "
+         "left out without a word, or every download fails.",
+         "make it with mdm_engine::header_value, which keeps the letters and refuses line "
+         "breaks (`.user_agent(text.as_bytes())` for a client); a value MDM writes itself, "
+         "always ASCII (a range, a date), ends in `.expect(\"ascii\")`."),
 ]
 BY_ID = {r.id: r for r in RULES}
 

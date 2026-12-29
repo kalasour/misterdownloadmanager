@@ -143,9 +143,11 @@ impl Form {
             .then(|| (self.date.year(), self.date.month(), self.date.day()));
         s.days = self.days;
         s.stop_at = self.stop_at_on.then_some(self.stop_at);
+        // A number box left empty keeps the queue's own number, as the limits' boxes do.
+        let retries = s.retries.unwrap_or(10);
         s.retries = self
             .retries_on
-            .then(|| self.retries.parse().unwrap_or(10).max(1));
+            .then(|| self.retries.parse().unwrap_or(retries).max(1));
         s.open_when_done = (self.open_on && !self.open_file.trim().is_empty())
             .then(|| self.open_file.trim().to_owned());
         s.hang_up = self.hang_up;
@@ -153,7 +155,11 @@ impl Form {
         s.turn_off = self.turn_off_on.then(|| TurnOff::ALL[self.turn_off]);
         s.force_close = self.turn_off_on && self.force;
         s.wake = self.wake;
-        q.files_at_once = self.files_at_once.parse().unwrap_or(4).clamp(1, 99);
+        q.files_at_once = self
+            .files_at_once
+            .parse()
+            .unwrap_or(q.files_at_once)
+            .clamp(1, 99);
     }
 }
 
@@ -234,12 +240,6 @@ const WAKE_LABEL: &str = crate::i18n::mark("Wake the computer to run this queue"
 
 // i18n: the Scheduler's page (and checkbox) that caps how much is downloaded in a time
 const LIMITS_LABEL: &str = crate::i18n::mark("Download limits");
-
-/// A queue's icon: its list's here, and its choice's in Download Later's queue list (#2008). A
-/// synchronization queue has the linked folder.
-pub fn queue_icon(sync: bool) -> IconKey {
-    IconKey::Silk(if sync { "folder_link" } else { "folder" })
-}
 
 /// A new queue's proposed name: "Queue # 3".
 fn queue_name(n: usize) -> String {
@@ -339,6 +339,9 @@ impl Scheduler {
                 queues: queues.clone(),
                 limits: limits.clone(),
             });
+            // What a number box emptied from here on keeps ([`Scheduler::state`]).
+            self.queues = queues.clone();
+            self.limits = limits.clone();
             self.applied = (queues, limits);
         }
     }
@@ -466,7 +469,9 @@ impl Scheduler {
 
         // ---- left pane ----------------------------------------------------------------
         let clock = r(o, 11.0, 7.0, 32.0, 32.0);
-        Icon::Scheduler.image(true).paint_at(ui, clock);
+        Icon::Scheduler
+            .image_at(true, 32.0 * ui.pixels_per_point())
+            .paint_at(ui, clock);
         // i18n: plural noun: label above the list of queues
         text(
             &p,
@@ -690,6 +695,7 @@ impl Scheduler {
     /// list. True when Delete is pressed on it.
     fn tree(&mut self, ui: &mut Ui, icons: &mut ShellIcons, rc: Rect) -> bool {
         let queues = &self.queues;
+        let marks = crate::queue::marks(queues.iter().map(|q| q.sync));
         let n = queues.len() + 1;
         self.tree_rows.selected = Some(self.selected);
         // Named for screen readers (#102), as the tree's caption reads.
@@ -703,7 +709,7 @@ impl Scheduler {
             &mut self.tree_rows,
             |ui, clip, i, row, look| {
                 let (label, icon) = match queues.get(i) {
-                    Some(q) => (crate::i18n::t(q.name.as_str()), queue_icon(q.sync)),
+                    Some(q) => (crate::i18n::t(q.name.as_str()), IconKey::Queue(marks[i])),
                     None => (crate::i18n::t(LIMITS_LABEL), IconKey::Silk("folder_delete")),
                 };
                 look.name = label.to_owned();
@@ -1157,7 +1163,7 @@ impl Scheduler {
         let cells_of = |item: &Item| {
             [
                 // Its own direction (an Arabic name right to left in any window).
-                crate::i18n::isolate(&item.file_name),
+                crate::i18n::file_name(&item.file_name),
                 item.size.map(model::size_list).unwrap_or_default(),
                 item.status_text(),
                 item.time_left(),
@@ -2707,6 +2713,136 @@ mod tests {
         s.limits_hours = "8".into();
         let (_, limits) = s.state();
         assert_eq!((limits.mb, limits.hours), (700, 8));
+    }
+
+    /// Read while still empty (the focus in it, a key pressing Apply): the queue keeps its own
+    /// numbers, the ones last applied.
+    #[test]
+    fn a_cleared_number_box_keeps_the_queues_own_number() {
+        let mut q = Queue::new("Q", false);
+        q.files_at_once = 1;
+        q.schedule.retries = Some(3);
+        let mut f = Form::of(&q);
+        f.files_at_once.clear();
+        f.retries.clear();
+        let mut out = q.clone();
+        f.apply_to(&mut out);
+        assert_eq!((out.files_at_once, out.schedule.retries), (1, Some(3)));
+        // A typed number is taken, within what the box allows.
+        f.files_at_once = "0".into();
+        f.retries = "7".into();
+        f.apply_to(&mut out);
+        assert_eq!((out.files_at_once, out.schedule.retries), (1, Some(7)));
+        // Retries ticked just now and left empty: the number the box starts with.
+        let mut q = Queue::new("Q", false);
+        q.schedule.retries = None;
+        let mut f = Form::of(&q);
+        f.retries_on = true;
+        f.retries.clear();
+        f.apply_to(&mut q);
+        assert_eq!(q.schedule.retries, Some(10));
+        // Applied with the window open, then emptied: the number applied, not the one it
+        // opened with.
+        let mut s = Scheduler::new(&[Queue::new("Q", false)], &Settings::default());
+        s.forms[0].files_at_once = "1".into();
+        s.limits_mb = "700".into();
+        s.apply(&mut Vec::new());
+        s.forms[0].files_at_once.clear();
+        s.limits_mb.clear();
+        let (queues, limits) = s.state();
+        assert_eq!((queues[0].files_at_once, limits.mb), (1, 700));
+    }
+
+    /// Emptied and left, by a click elsewhere (on Apply, it comes first), Tab or Escape: the box
+    /// shows the number it had again, not the smallest it takes. Files at the same time, the
+    /// retries and both limits.
+    #[test]
+    fn a_number_box_left_empty_shows_its_number_again() {
+        use egui::{Event, Key, Modifiers, PointerButton, RawInput};
+        type Page = fn(&mut Scheduler, &mut Ui);
+        type Text = fn(&mut Scheduler) -> &mut String;
+        let boxes: [(&str, Page, Text); 4] = [
+            (
+                "files",
+                |s, ui| s.files_page(ui, Pos2::ZERO, &mut ShellIcons, &[]),
+                |s| &mut s.forms[0].files_at_once,
+            ),
+            (
+                "retries",
+                |s, ui| s.schedule_page(ui, Pos2::ZERO, None),
+                |s| &mut s.forms[0].retries,
+            ),
+            (
+                "MB",
+                |s, ui| s.limits_page(ui, Pos2::ZERO),
+                |s| &mut s.limits_mb,
+            ),
+            (
+                "hours",
+                |s, ui| s.limits_page(ui, Pos2::ZERO),
+                |s| &mut s.limits_hours,
+            ),
+        ];
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let elsewhere = pos2(5.0, 5.0);
+        for (name, page, text) in boxes {
+            for leave in ["click", "Tab", "Escape"] {
+                let mut q = Queue::new("Q", false);
+                q.schedule.retries = Some(3);
+                let settings = Settings {
+                    limits_on: true,
+                    ..Settings::default()
+                };
+                let mut s = Scheduler::new(&[q], &settings);
+                *text(&mut s) = "37".into();
+                let ctx = egui::Context::default();
+                let frame = |s: &mut Scheduler, events: Vec<Event>| {
+                    let input = RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(700.0, 550.0))),
+                        events,
+                        ..Default::default()
+                    };
+                    let mut output = ctx.run_ui(input, |ui| page(s, ui));
+                    output.textures_delta.clear();
+                };
+                // Tab until Page Up steps this box: it has the focus.
+                frame(&mut s, vec![]);
+                let found = (0..60).any(|_| {
+                    frame(&mut s, vec![key(Key::Tab)]);
+                    frame(&mut s, vec![key(Key::PageUp)]);
+                    text(&mut s) == "47"
+                });
+                assert!(found, "{name}: never entered");
+                frame(&mut s, vec![key(Key::Backspace)]);
+                frame(&mut s, vec![key(Key::Backspace)]);
+                frame(&mut s, vec![key(Key::Delete)]);
+                frame(&mut s, vec![key(Key::Delete)]);
+                assert_eq!(text(&mut s), "", "{name}: emptied");
+                match leave {
+                    "click" => {
+                        frame(&mut s, vec![Event::PointerMoved(elsewhere)]);
+                        frame(&mut s, vec![press(elsewhere, true)]);
+                        frame(&mut s, vec![press(elsewhere, false)]);
+                    }
+                    "Tab" => frame(&mut s, vec![key(Key::Tab)]),
+                    _ => frame(&mut s, vec![key(Key::Escape)]),
+                }
+                frame(&mut s, vec![]);
+                assert_eq!(text(&mut s), "37", "{name}, left by {leave}");
+            }
+        }
     }
 
     #[test]

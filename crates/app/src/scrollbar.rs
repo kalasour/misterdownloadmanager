@@ -232,6 +232,26 @@ pub fn bar(
             px(&p, q.x, q.y, ink.gamma_multiply(a));
         }
     };
+    // The measured greys are the pixels of a 100 % screen; at another scale each would be a
+    // square of several pixels, so the same shapes are drawn there instead (#3521).
+    let measured = (p.pixels_per_point() - 1.0).abs() < 0.01;
+    // The arrow whose tip's row is `tip`, its base toward `dir`; its corners cut as measured.
+    let arrow = |tip: f32, dir: f32, ink: Color32| {
+        let points = [
+            (-0.5, 2.8),
+            (3.8, -0.5),
+            (5.5, -0.5),
+            (5.5, 7.5),
+            (3.8, 7.5),
+            (-0.5, 4.2),
+        ]
+        .map(|(u, v)| at(tip + dir * u, 5.0 + v) + egui::vec2(0.5, 0.5));
+        p.add(egui::Shape::convex_polygon(
+            points.to_vec(),
+            ink,
+            egui::Stroke::NONE,
+        ));
+    };
     // Windows XP's: the arrows and the thumb on buttons of their own.
     let look = crate::theme::current().controls.scroll;
     if look == crate::palette::ScrollLook::Luna {
@@ -247,7 +267,14 @@ pub fn bar(
         luna_button(&p, tile(len - THICK, len - 1.0), ink_of(Part::Second));
         let glyph = crate::theme::colors().scroll_glyph;
         // Each arrow's tip 6 in from the bar's end.
-        for (k, across) in CHEVRON.iter().enumerate() {
+        if !measured {
+            for (tip, dir) in [(6.0, 1.0), (len - 7.0, -1.0)] {
+                let arms = [(4.3, -3.8), (0.4, 0.0), (4.3, 3.8)]
+                    .map(|(u, v)| at(tip + dir * u, 8.0 + v) + egui::vec2(0.5, 0.5));
+                p.line(arms.to_vec(), egui::Stroke::new(1.5, glyph));
+            }
+        }
+        for (k, across) in CHEVRON.iter().enumerate().filter(|_| measured) {
             for d in *across {
                 for u in [6.0 + k as f32, len - 7.0 - k as f32] {
                     let q = at(u, 8.0 + d);
@@ -281,6 +308,10 @@ pub fn bar(
         if thumb > 0.0 {
             if classic {
                 span(at(s, 2.0), at(e, THICK - 3.0), ink);
+            } else if !measured {
+                let (a, b) = (at(s, 6.0), at(e, 11.0));
+                let rc = Rect::from_min_max(a.min(b), a.max(b) + egui::vec2(1.0, 1.0));
+                p.rect_filled(rc, 3.0, ink);
             } else {
                 // 6 px thumb at v 6..11 with rounded caps.
                 for (i, row) in CAP.iter().enumerate() {
@@ -294,6 +325,11 @@ pub fn bar(
         }
         // Arrows: up/left tip at u 6 (left: 5), down/right tip at len − 6.
         let first = if vertical { 6.0 } else { 5.0 };
+        if !measured {
+            arrow(first, 1.0, ink_of(Part::First));
+            arrow(len - 6.0, -1.0, ink_of(Part::Second));
+            return *pos != before;
+        }
         for (i, row) in UP.iter().enumerate() {
             for (j, g) in row.iter().enumerate() {
                 dot(first + i as f32, 5.0 + j as f32, *g, ink_of(Part::First));
@@ -382,6 +418,109 @@ mod thumb_tests {
         assert_eq!(thumb_len(100.0, 100_000.0, 10.0), MIN_THUMB);
         // Nothing to scroll: the whole track.
         assert_eq!(thumb_len(100.0, 0.0, 0.0), 100.0);
+    }
+
+    /// #3521: under the pointer at 200 % the bar's arrows and its thumb's round ends are drawn as
+    /// shapes, not as the greys measured at 100 % enlarged, each to a square of 2 × 2 pixels.
+    #[test]
+    fn the_arrows_are_not_an_enlarged_picture() {
+        let ctx = egui::Context::default();
+        let track = Rect::from_min_size(pos2(50.0, 0.0), egui::vec2(THICK, 200.0));
+        let colours = |scale: f32| {
+            ctx.set_pixels_per_point(scale);
+            let mut shapes = Vec::new();
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 300.0))),
+                    events: vec![egui::Event::PointerMoved(pos2(58.0, 100.0))],
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let id = egui::Id::unique("bar");
+                    bar(ui, id, track, true, 100.0, 10.0, 1.0, &mut 0.0);
+                });
+                out.textures_delta.clear();
+                shapes = out.shapes.into_iter().map(|s| s.shape).collect();
+            }
+            let drawn = crate::pixels::drawn(&shapes, scale);
+            drawn
+                .into_values()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+        };
+        assert!(colours(1.0) > 4, "the measured greys at 100 %");
+        assert_eq!(colours(2.0), 1, "the track alone in plain boxes");
+    }
+
+    /// Runs a vertical bar 200 px long (100 rows, 10 in view, an arrow click 1) through `frames`,
+    /// each its pointer events (pressed or let go, at this y on the bar), from row `pos`;
+    /// where it ends.
+    fn after(frames: &[&[(bool, f32)]], mut pos: f32) -> f32 {
+        let ctx = egui::Context::default();
+        let track = Rect::from_min_size(pos2(50.0, 0.0), egui::vec2(THICK, 200.0));
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>, pos: &mut f32| {
+            time += 0.02;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 300.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let id = egui::Id::unique("bar");
+                bar(ui, id, track, true, 100.0, 10.0, 1.0, pos);
+            });
+            out.textures_delta.clear();
+        };
+        // The bar is there before the pointer comes to it.
+        frame(vec![], &mut pos);
+        for events in frames {
+            let mut all = Vec::new();
+            for &(pressed, y) in *events {
+                let at = pos2(58.0, y);
+                all.push(egui::Event::PointerMoved(at));
+                all.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+            }
+            frame(all, &mut pos);
+        }
+        frame(vec![], &mut pos);
+        pos
+    }
+
+    /// A click whose press and release come within one frame (a quick click, a slow frame)
+    /// scrolls as a slower one does: a page beside the thumb, a line on an arrow.
+    #[test]
+    fn a_click_within_one_frame_scrolls_as_a_slower_one() {
+        for (y, from, to) in [(170.0, 0.0, 10.0), (195.0, 0.0, 1.0), (5.0, 50.0, 49.0)] {
+            let slow = after(&[&[(true, y)], &[(false, y)]], from);
+            assert_eq!(slow, to, "in two frames, at {y}");
+            let quick = after(&[&[(true, y), (false, y)]], from);
+            assert_eq!(quick, to, "in one frame, at {y}");
+        }
+    }
+
+    /// The next click's press may come in the frame of the last one's release: it counts too.
+    #[test]
+    fn a_press_in_the_frame_of_the_last_release_counts() {
+        let y = 195.0;
+        let pos = after(
+            &[&[(true, y)], &[(false, y), (true, y)], &[(false, y)]],
+            0.0,
+        );
+        assert_eq!(pos, 2.0);
+    }
+
+    /// A quick click on the thumb moves nothing.
+    #[test]
+    fn a_click_on_the_thumb_moves_nothing() {
+        assert_eq!(after(&[&[(true, 20.0), (false, 20.0)]], 0.0), 0.0);
+        assert_eq!(after(&[&[(true, 20.0)], &[(false, 20.0)]], 0.0), 0.0);
     }
 
     #[test]

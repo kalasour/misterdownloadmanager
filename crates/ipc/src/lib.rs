@@ -124,6 +124,12 @@ pub struct Command {
     #[serde(skip)]
     #[schemars(skip)]
     pub received: Option<Received>,
+    /// Set by the Android app alone, on a download another app on the phone handed over (#2173,
+    /// never read from a request line): any app can send one, so the download's window always
+    /// opens and a duplicate is always asked about, whatever Options says.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub ask_first: bool,
     /// The aria2-compatible RPC server (#2171, crates/aria2): a program speaking aria2's RPC asks
     /// (never read from a request line); answered with an [`aria2::Answer`].
     #[serde(skip)]
@@ -151,7 +157,8 @@ pub struct Command {
     /// screenshots and scripted checks (tools/lab/docs-shots.ps1): `addurl`, `batch`, `find`,
     /// `scheduler`, `about`, `language`, `shortcuts`, `speedlimit`, `properties`, `delete`,
     /// `progress`, `existing-files`, `video-page`, `video-helpers`, `video-subs`,
-    /// `torrent-settings`, `add-trackers`, `menu` (the first download's right-click menu),
+    /// `torrent-settings[:general|sharing|connection|peers|trackers|own-trackers|banned]`,
+    /// `add-trackers`, `menu` (the first download's right-click menu),
     /// `options[:general|types|saveto|downloads|connection|proxy|logins|sounds|regional|panels]`.
     pub show: Option<String>,
     /// From the browser's download button over a video: open the Download video window for this
@@ -197,7 +204,8 @@ pub struct Command {
     /// From that button's "Turn on" (after "Never on <site>"): show it on this site again.
     pub panel_show_site: Option<String>,
     /// With `video_page`, from that button over a video that plays a plain file (no stream, no
-    /// page to read): `video_page` is that file, downloaded as any file at once, with no window.
+    /// page to read): `video_page` is that file, downloaded as any file, without the Download
+    /// video window: through Download File Info when Options shows it (#3383), at once otherwise.
     pub video_direct: bool,
     /// That button's "Show", once a download was added: the main window comes up with the newest
     /// download of this address (the video's page as it was looked up, or its file) selected.
@@ -429,7 +437,16 @@ pub struct VideoPick {
     /// ([`api::VideoLookupAnswer::subs_only`]), with `choice` [`SUBS_ONLY_CHOICE`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub subs_only: bool,
+    /// The menu's "Thumbnail only" (#3524): the video's picture alone, saved as the Download video
+    /// window's choice saves it, instead of a quality. Sent only when the look-up's answer offered
+    /// it ([`api::VideoLookupAnswer::thumb_only`]), with `choice` [`THUMB_ONLY_CHOICE`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub thumb_only: bool,
 }
+
+/// [`VideoPick::choice`] with [`VideoPick::thumb_only`] (#3524): beyond every list, as
+/// [`SUBS_ONLY_CHOICE`], for an app that doesn't know the field.
+pub const THUMB_ONLY_CHOICE: usize = SUBS_ONLY_CHOICE + 1;
 
 /// [`VideoPick::choice`] with [`VideoPick::subs_only`] (#2731): a place no menu has (0.6.0's
 /// app takes at most 96 and refuses any other, answering `use-window`), so an app that doesn't
@@ -1174,13 +1191,15 @@ pub const FROM_HOST: &str = "/fromhost";
 /// `/show`'s window name, lowercased (names are case-insensitive), except a file's path after
 /// `import:` or `export:` (Export / Import settings, #1891), kept as typed: a Linux or macOS
 /// file system tells `Settings.json` from `settings.json`; nor a page's address after
-/// `video-page:`.
+/// `video-page:` or `video-link:`.
 fn show_name(w: &str) -> String {
     let lower = w.to_ascii_lowercase();
-    // A page's address (`video-page:<address>`): a YouTube list's id is case-sensitive (#2731).
-    if lower.starts_with("video-page:") {
-        let at = "video-page:".len();
-        return format!("{}{}", &lower[..at], &w[at..]);
+    // A page's address (`video-page:<address>`, `video-link:<address>`): a YouTube video's or
+    // list's id is case-sensitive (#2731, #2737).
+    for page in ["video-page:", "video-link:"] {
+        if lower.starts_with(page) {
+            return format!("{page}{}", &w[page.len()..]);
+        }
     }
     // A path, or a new name (`torrent-files:rename:<name>`), keeps its case.
     for mark in [":import:", ":export:", ":rename:"] {
@@ -1292,6 +1311,16 @@ mod tests {
         assert_eq!(
             c.show.as_deref(),
             Some("video-page:https://www.youtube.com/playlist?list=PLaBc-9")
+        );
+        // #2737: so does an address Add URL's way takes.
+        let c = parse_args(&[
+            "/show".into(),
+            "Video-Link:https://youtu.be/Tg6byXUo8RU?list=PLaBc-9".into(),
+        ])
+        .unwrap();
+        assert_eq!(
+            c.show.as_deref(),
+            Some("video-link:https://youtu.be/Tg6byXUo8RU?list=PLaBc-9")
         );
     }
 

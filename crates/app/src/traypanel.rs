@@ -224,7 +224,7 @@ fn height(rows: usize) -> f32 {
 /// Wayland places windows itself: there it goes where the compositor puts it.
 pub fn place(at: Option<Pos2>, size: Vec2, area: Option<Rect>, screen: Option<Vec2>) -> Pos2 {
     let end = |left: f32, right: f32| {
-        if crate::i18n::rtl() {
+        if crate::direction::mirrored() {
             left + GAP
         } else {
             right - size.x - GAP
@@ -456,7 +456,7 @@ fn draw_row(
         p,
         o.x + 12.0 + crate::fileicons::INDENT,
         o.y + y + 16.0,
-        &crate::i18n::isolate(&row.name),
+        &crate::i18n::file_name(&row.name),
         winui::TEXT(),
         o.x + w - 12.0,
         (salt, "name", row.id),

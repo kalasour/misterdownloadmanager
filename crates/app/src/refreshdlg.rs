@@ -365,10 +365,10 @@ impl RefreshDialog {
                 let title_line = match self.size {
                     Some(s) => format!(
                         "{} ({})",
-                        crate::i18n::isolate(&self.file_name),
+                        crate::i18n::file_name(&self.file_name),
                         crate::dialogs::dialog_size(s)
                     ),
-                    None => crate::i18n::isolate(&self.file_name),
+                    None => crate::i18n::file_name(&self.file_name),
                 };
                 winui::fit(
                     ui,

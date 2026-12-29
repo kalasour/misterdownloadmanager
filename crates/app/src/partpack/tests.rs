@@ -214,6 +214,27 @@ fn headers_and_cookies_go_only_when_ticked() {
     assert_eq!(item.context.cookies.as_deref(), Some("sid=c00kie"));
 }
 
+/// A purchase's page holds its buyer's key in its address: never in a package, ticked or not; the
+/// game's own page goes in its place (#2730).
+#[test]
+fn a_purchases_key_never_goes_along() {
+    let here = tempfile::tempdir().unwrap();
+    let mut src = stopped(here.path(), "report.bin", 300_000, &SEGS);
+    let page = "https://maker.itch.io/ui-pack/download/buyers-own";
+    src.page = Some(page.into());
+    src.referer = Some(page.into());
+    src.private.headers = vec![("Referer".into(), page.into())];
+    for private in [false, true] {
+        let pkg = here.path().join(format!("{private}.mdmpart"));
+        exported(&src, private, &pkg);
+        let text = serde_json::to_string(&unpack(&pkg).0).unwrap();
+        assert!(!text.contains("buyers-own"), "{text}");
+        let inc = read(&pkg).unwrap();
+        let game = Some("https://maker.itch.io/ui-pack");
+        assert_eq!((inc.page.as_deref(), inc.referer.as_deref()), (game, game));
+    }
+}
+
 /// A package cut short (a copy to a USB drive pulled out too early) is refused.
 #[test]
 fn a_package_cut_short_is_refused() {

@@ -150,6 +150,9 @@ pub struct Imported {
     /// file name with any folder parts stripped; `None` lets the URL/server name the download.
     pub name: Option<String>,
     pub referer: Option<String>,
+    /// The web page it was found on, whole (the browser's, or the one Link grabber read), where
+    /// the Referer may be another page's or none: the download keeps it (`Item::page`).
+    pub page: Option<String>,
     pub cookies: Option<String>,
     pub user_agent: Option<String>,
     /// From a private window's page: kept out of the saved list (unless Options → General →
@@ -202,6 +205,20 @@ impl Login {
     }
 }
 
+impl Imported {
+    /// The browser's request it is asked and downloaded with.
+    pub fn request(&self) -> mdm_ipc::Command {
+        mdm_ipc::Command {
+            referer: self.referer.clone(),
+            page_url: self.page.clone(),
+            cookies: self.cookies.clone(),
+            user_agent: self.user_agent.clone(),
+            private: self.private,
+            ..Default::default()
+        }
+    }
+}
+
 /// One address per line.
 pub fn export_text(items: &[Item]) -> String {
     items.iter().map(|i| format!("{}\r\n", i.url)).collect()
@@ -214,7 +231,8 @@ pub fn export_ef2(items: &[Item]) -> String {
         out.push_str("<\r\n");
         out.push_str(&format!("{}\r\n", i.url));
         let c = &i.context;
-        if let Some(r) = c.referer.as_deref().filter(|r| !r.is_empty()) {
+        let referer = c.referer.as_deref().filter(|r| !r.is_empty());
+        if let Some(r) = crate::app::named_by(&i.url, referer, i.page.as_deref()) {
             out.push_str(&format!("referer: {r}\r\n"));
         }
         if let Some(k) = c.cookies.as_deref().filter(|k| !k.is_empty()) {
@@ -312,8 +330,8 @@ fn addresses(text: &str) -> Vec<String> {
             scheme_start(&lower, pos)
         };
         let rest = &text[start..];
-        let len = address_len(rest);
         let before = text[..start].chars().next_back();
+        let len = address_len(rest, before);
         let cand = trim_address(&rest[..len], before);
         let found = if is_magnet {
             magnet_link(cand)
@@ -364,9 +382,11 @@ fn scheme_start(lower: &str, sep: usize) -> usize {
         .map_or(start, |s| sep - s.len())
 }
 
-/// How long the address at the start of `rest` is: up to a space, a quote, an angle bracket,
-/// a closing bracket it didn't open, or a sign of punctuation from another script (`，`, `」`).
-fn address_len(rest: &str) -> usize {
+/// How long the address at the start of `rest` is: up to a space, a double quote, an angle
+/// bracket, a closing bracket it didn't open, or a sign of punctuation from another script (`，`,
+/// `」`). An apostrophe is part of it (`Don't.mp3`), unless one stands right before the address
+/// (`before`) or what follows shows that it ends a quoted text (`',`, `';`, `'/>`).
+fn address_len(rest: &str, before: Option<char>) -> usize {
     let (mut round, mut square) = (0u32, 0u32);
     for (i, c) in rest.char_indices() {
         match c {
@@ -377,7 +397,13 @@ fn address_len(rest: &str) -> usize {
             ']' if square == 0 => return i,
             ']' => square -= 1,
             // The double quote by its code: theme.rs's glyph check pairs the source's quotes.
-            '\u{22}' | '\'' | '<' | '>' | '`' | '{' | '}' | '|' | '\\' | '^' => return i,
+            '\u{22}' | '<' | '>' | '`' | '{' | '}' | '|' | '\\' | '^' => return i,
+            '\'' if before == Some('\'')
+                || rest[i + 1..].starts_with([',', ';'])
+                || rest[i + 1..].starts_with("/>") =>
+            {
+                return i;
+            }
             '\u{200b}' | '\u{feff}' | '“' | '”' | '‘' | '’' | '«' | '»' | '‹' | '›' | '「'
             | '」' | '『' | '』' | '（' | '）' | '【' | '】' | '《' | '》' | '〈' | '〉' | '，'
             | '。' | '、' | '；' | '：' | '！' | '？' | '…' => return i,
@@ -388,12 +414,15 @@ fn address_len(rest: &str) -> usize {
     rest.len()
 }
 
-/// The address without what ends the sentence round it (`.`, `,`, `:`, `!`, `?`, `;`), nor the
-/// closing `**`, `__` or `~~` of the Markdown that opened before it (`before`).
+/// The address without what ends the sentence round it (`.`, `,`, `:`, `!`, `?`, `;`, `'`, `'s`),
+/// nor the closing `**`, `__` or `~~` of the Markdown that opened before it (`before`).
 fn trim_address(cand: &str, before: Option<char>) -> &str {
     let mut cand = cand;
     loop {
         let trimmed = cand.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        // `x.zip'`, `x.zip's`, Turkish `x.zip'den`: the end of the word round the address.
+        let word = trimmed.trim_end_matches(char::is_alphabetic);
+        let trimmed = word.strip_suffix('\'').unwrap_or(trimmed);
         let trimmed = match before {
             Some(m @ ('*' | '_' | '~')) => trimmed.trim_end_matches(m),
             _ => trimmed,
@@ -623,6 +652,35 @@ mod tests {
         );
         assert_eq!(found(""), Vec::<String>::new());
         assert_eq!(found("no links here, only words."), Vec::<String>::new());
+    }
+
+    /// #3043: an apostrophe inside an address is part of it, so a list exported as text comes back
+    /// as it was and a magnet link keeps its trackers; one that quotes an address still ends it.
+    #[test]
+    fn an_apostrophe_is_part_of_the_address_it_does_not_quote() {
+        let song = "https://dl.example.org/Rockin'/Don't%20Stop.mp3";
+        let item = Item::new(
+            1,
+            song.parse().unwrap(),
+            "C:\\d\\song.mp3".into(),
+            crate::model::Category::Music,
+        );
+        assert_eq!(found(&export_text(&[item])), [song]);
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\
+            &dn=Schindler's.List&tr=udp://t.example:80/announce";
+        assert_eq!(found(magnet), [magnet]);
+        for quoted in [
+            "<a href='https://a.org/1.zip'class=b> <meta content='0;url=https://a.org/2.zip'/>",
+            "a={t:'Get https://a.org/1.zip',n:1};b='Get https://a.org/2.zip';c=1",
+            "curl 'https://a.org/1.zip' -H 'Referer: https://a.org/2.zip'",
+            "Dosya https://a.org/1.zip'miş, https://a.org/2.zip's mirror",
+        ] {
+            assert_eq!(
+                found(quoted),
+                ["https://a.org/1.zip", "https://a.org/2.zip"],
+                "{quoted}"
+            );
+        }
     }
 
     fn b64(bytes: impl AsRef<[u8]>) -> String {

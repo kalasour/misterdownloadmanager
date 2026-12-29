@@ -225,16 +225,28 @@ pub type Slot = Arc<Mutex<Option<Result<Found, String>>>>;
 /// goes wrong, even a panic in the check, lands there as a failed check (#1123): the slot never
 /// stays empty, which would leave Check for updates waiting for good.
 pub fn check(rt: &tokio::runtime::Handle, ctx: &egui::Context) -> Slot {
-    check_against(rt, ctx, VERSION)
+    check_against(rt, ctx, VERSION, None)
+}
+
+/// [`check`] by Android's own updater (android/selfupdate.rs): against the package's version,
+/// from a test's `feed` when it took one.
+#[cfg(self_update)]
+pub fn check_from(rt: &tokio::runtime::Handle, ctx: &egui::Context, feed: Option<String>) -> Slot {
+    check_against(rt, ctx, shown_version(), feed)
 }
 
 /// [`check`] against `current` instead of this copy's version: a Windows 7 copy's offer to switch
 /// to the regular build (`Updates::switch`) takes the latest release even when it is this
 /// version.
-fn check_against(rt: &tokio::runtime::Handle, ctx: &egui::Context, current: &'static str) -> Slot {
+fn check_against(
+    rt: &tokio::runtime::Handle,
+    ctx: &egui::Context,
+    current: &'static str,
+    feed: Option<String>,
+) -> Slot {
     let slot: Slot = Arc::new(Mutex::new(None));
     let (out, ctx) = (slot.clone(), ctx.clone());
-    let task = rt.spawn(latest(current));
+    let task = rt.spawn(latest(current, feed));
     rt.spawn(async move {
         let res = settled(task.await);
         *out.lock()
@@ -261,14 +273,14 @@ struct Sources {
     raw: String,
 }
 
-async fn latest(current: &str) -> Result<Found, String> {
+async fn latest(current: &str, feed: Option<String>) -> Result<Found, String> {
     // MDM_UPDATE_FEED: another address for the latest release (tests of Update now, as
     // MDM_DATA_DIR is for a separate list); MDM_UPDATE_WEB and MDM_UPDATE_RAW: other addresses
     // for GitHub's pages and files (tests of the way around the API's rate limit: the lab
     // server's fake GitHub, `/gh/web` and `/gh/raw`).
     let var = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
     let sources = Sources {
-        feed: var("MDM_UPDATE_FEED", LATEST),
+        feed: feed.unwrap_or_else(|| var("MDM_UPDATE_FEED", LATEST)),
         web: var("MDM_UPDATE_WEB", mdm_tools::github::WEB),
         raw: var("MDM_UPDATE_RAW", mdm_tools::github::RAW),
     };
@@ -368,6 +380,8 @@ async fn from_pages(
     };
     let mut names = vec!["SHA256SUMS.txt".to_owned(), "SHA256SUMS.txt.sig".to_owned()];
     names.extend(install.assets(version));
+    #[cfg(self_update)]
+    names.extend(crate::android::selfupdate::files_of(version));
     let mut assets = Vec::new();
     for name in names {
         let url = github::download_url(&sources.web, REPO_PATH, &tag, &name);
@@ -508,7 +522,7 @@ impl Updates {
     /// of the latest release (update.rs `offers_switch`); "Not now" leaves this copy as it is.
     pub fn switch(rt: &tokio::runtime::Handle, ctx: &egui::Context) -> Self {
         Updates {
-            slot: Some(check_against(rt, ctx, "0.0.0")),
+            slot: Some(check_against(rt, ctx, "0.0.0", None)),
             result: None,
             job: None,
             status: None,
@@ -918,16 +932,26 @@ impl Updates {
     }
 }
 
-/// Release notes (Markdown) as plain lines: headings, bullets, emphasis marks and link
-/// addresses dropped (a link keeps its text). A paragraph or bullet wrapped over several lines
-/// in the Markdown is one line again (the box wraps it to its own width).
+/// Release notes (Markdown) as plain lines: headings, bullets, emphasis marks, link addresses
+/// and the full list's `<details>` tags dropped (a link keeps its text, the list its title). A
+/// paragraph or bullet wrapped over several lines in the Markdown is one line again (the box
+/// wraps it to its own width).
 fn plain_notes(md: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut joinable = false;
     for raw in md.lines() {
         let l = raw.trim();
-        if l.is_empty() {
-            out.push(String::new());
+        // The fold a release keeps its full list in (tools/release/notes.py, #3246): its tags go,
+        // its title stays.
+        let l = l.strip_prefix("<details>").unwrap_or(l);
+        let l = (l.strip_prefix("<summary>"))
+            .and_then(|s| s.strip_suffix("</summary>"))
+            .unwrap_or(l);
+        if l.is_empty() || l == "</details>" {
+            // One empty line however many in a row (the fold's end stands between two).
+            if out.last().is_some_and(|x| !x.is_empty()) {
+                out.push(String::new());
+            }
             joinable = false;
             continue;
         }
@@ -1026,11 +1050,7 @@ impl About {
             |ui, o| {
                 let p = ui.painter().clone();
                 let ink = winui::TEXT();
-                egui::Image::from_bytes(
-                    "bytes://mdm-48.png",
-                    include_bytes!("../assets/icons/app/mdm-48.png"),
-                )
-                .paint_at(ui, winui::r(o, 16.0, 16.0, 48.0, 48.0));
+                crate::logo::paint(ui, winui::r(o, 16.0, 16.0, 48.0, 48.0));
                 winui::text(
                     &p,
                     o.x + 80.0,
@@ -1082,14 +1102,33 @@ impl About {
                     // i18n: About on Android: the link to the website's list of the people who contributed to MDM, in "{author} and {contributors}"
                     let contributors = crate::i18n::mark("contributors");
                     let base = below + 6.0;
-                    let mut x = o.x + 80.0;
-                    for (part, tag) in template_parts(template, &["author", "contributors"]) {
+                    let parts = template_parts(template, &["author", "contributors"]);
+                    let width = |(part, tag): &(&str, bool)| {
+                        let shown = match (tag, *part) {
+                            (true, "author") => AUTHOR.0,
+                            (true, _) => crate::i18n::t(contributors),
+                            (false, text) => text,
+                        };
+                        winui::text_width(&p, shown)
+                    };
+                    let from = o.x + 80.0;
+                    let to = from + parts.iter().map(width).sum::<f32>();
+                    let turned = crate::direction::turned(template);
+                    let mut next = from;
+                    for piece in &parts {
+                        let w = width(piece);
+                        let x = if turned {
+                            crate::direction::turn(from, to, next, w)
+                        } else {
+                            next
+                        };
+                        next += w;
+                        let (part, tag) = *piece;
                         match (tag, part) {
                             (true, "author") => {
                                 if winui::link(ui, &p, x, base, AUTHOR.0, "android-author") {
                                     crate::launch::open(AUTHOR.1);
                                 }
-                                x += winui::text_width(&p, AUTHOR.0);
                             }
                             (true, _) => {
                                 if winui::link(ui, &p, x, base, contributors, "android-people")
@@ -1097,11 +1136,9 @@ impl About {
                                 {
                                     crate::launch::open(contributors_page(crate::i18n::code()));
                                 }
-                                x += winui::text_width(&p, crate::i18n::t(contributors));
                             }
                             (false, text) => {
                                 winui::text(&p, x, base, text, winui::MUTED());
-                                x += winui::text_width(&p, text);
                             }
                         }
                     }
@@ -1187,7 +1224,7 @@ impl About {
 // Keyboard shortcuts
 
 /// Every shortcut the main window answers (keep in step with `app.rs` and `list.rs`).
-const SHORTCUTS: [(&str, &str); 30] = [
+const SHORTCUTS: [(&str, &str); 31] = [
     ("Ctrl+N", "Add a download (Add URL)"),
     (
         "Ctrl+B",
@@ -1199,6 +1236,11 @@ const SHORTCUTS: [(&str, &str); 30] = [
     ("Alt+Enter", "Properties of the selected download"),
     // #1368, as Explorer's (where no menu bar title of the language takes P).
     ("Alt+P", "Show or hide the preview pane"),
+    // macOS only ([`shortcuts`], discussion #3563).
+    (
+        "Space",
+        "Look at the selected finished download (Quick Look)",
+    ),
     ("Ctrl+M / F2", "Move or rename the selected download"),
     ("Delete", "Delete the selected downloads (asks first)"),
     (
@@ -1246,6 +1288,24 @@ const SHORTCUTS: [(&str, &str); 30] = [
     ),
     ("Ctrl+0", "Everything at its normal size (100%)"),
 ];
+
+/// Quick Look's key: the panel is the Mac's own, so only a Mac's list names it (quicklook.rs).
+const QUICK_LOOK_KEY: &str = "Space";
+
+/// The shortcuts this system has.
+fn shortcuts() -> Vec<(&'static str, &'static str)> {
+    let mac = cfg!(target_os = "macos");
+    SHORTCUTS
+        .into_iter()
+        .filter(|(key, _)| mac || *key != QUICK_LOOK_KEY)
+        .collect()
+}
+
+/// The list's keys, as written in it (`chrome::key_label`'s test).
+#[cfg(test)]
+pub fn shortcut_keys() -> impl Iterator<Item = &'static str> {
+    SHORTCUTS.iter().map(|s| s.0)
+}
 
 /// A block of a help window for a screen reader: painted text is invisible to one on its own,
 /// and a reader reads what has the focus, so each block becomes a focusable label of its own —
@@ -1295,7 +1355,8 @@ pub struct Shortcuts;
 
 impl Shortcuts {
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome<()> {
-        let rows = SHORTCUTS.len() as f32;
+        let shortcuts = shortcuts();
+        let rows = shortcuts.len() as f32;
         window(
             ctx,
             "shortcuts",
@@ -1306,7 +1367,7 @@ impl Shortcuts {
             |ui, o| {
                 let p = ui.painter().clone();
                 let ink = winui::TEXT();
-                for (i, (keys, what)) in SHORTCUTS.iter().enumerate() {
+                for (i, (keys, what)) in shortcuts.iter().enumerate() {
                     let y = o.y + 24.0 + 18.0 * i as f32;
                     // As this system writes it: ⌘N on macOS, the translated key names elsewhere.
                     let keys = crate::chrome::key_label(keys);
@@ -1351,10 +1412,7 @@ impl Shortcuts {
                     None,
                 )
                 .clicked();
-                if ok
-                    || ui.input(|i| {
-                        i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)
-                    })
+                if ok || winui::escape_pressed(ui) || ui.input(|i| i.key_pressed(egui::Key::Enter))
                 {
                     Outcome::Closed
                 } else {
@@ -1891,6 +1949,20 @@ mod tests {
         assert_eq!(
             plain_notes("Fixes for\nthe Mac.\n\n### Fixed\n\n- **Menus** did\n  nothing.\n- Paste"),
             "Fixes for the Mac.\n\nFixed\n\n• Menus did nothing.\n• Paste"
+        );
+        // The fold a release keeps its full list in (#3246), as 0.6.0's notes have it: its title
+        // stays, its tags go, and the empty lines round its end make one.
+        assert_eq!(
+            plain_notes(
+                "- New\n\n<details><summary>All 2 changes</summary>\n\n### Added\n\n- A\n- B\n\n\
+                 </details>\n\nIn full: [the log](x)"
+            ),
+            "• New\n\nAll 2 changes\n\nAdded\n\n• A\n• B\n\nIn full: the log"
+        );
+        // Its tags on lines of their own, as GitHub's own examples write them.
+        assert_eq!(
+            plain_notes("<details>\n<summary>All</summary>\n\n- A\n</details>\nEnd"),
+            "All\n\n• A\n\nEnd"
         );
     }
 

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+<defs><linearGradient id="edge" gradientUnits="userSpaceOnUse" x1="0" y1="2" x2="0" y2="13"><stop offset="0" stop-color="#dcb441"/><stop offset="1" stop-color="#d78a2b"/></linearGradient>
+<linearGradient id="flap" gradientUnits="userSpaceOnUse" x1="3" y1="6" x2="13" y2="12"><stop offset="0" stop-color="#fdf2c4"/><stop offset="1" stop-color="#f0c82a"/></linearGradient>
+<linearGradient id="back" gradientUnits="userSpaceOnUse" x1="3" y1="4" x2="13" y2="5"><stop offset="0" stop-color="#f7e08a"/><stop offset="1" stop-color="#ecc96c"/></linearGradient>
+<linearGradient id="a" gradientUnits="userSpaceOnUse" x1="6" y1="9" x2="14" y2="14"><stop offset="0" stop-color="#b9dba0"/><stop offset="1" stop-color="#7db65a"/></linearGradient>
+<linearGradient id="ae" gradientUnits="userSpaceOnUse" x1="6" y1="8" x2="14" y2="15"><stop offset="0" stop-color="#69a63a"/><stop offset="1" stop-color="#26800a"/></linearGradient></defs>
+<path d="M1.5 12.5V2.5H7.5L8.5 3.5H14.5V12.5Z" fill="#fffdf5" stroke="url(#edge)" stroke-linejoin="round"/>
+<path d="M3 4H7L8 5H13V6H7L5.5 7H3Z" fill="url(#back)"/>
+<path d="M3 8H6L7.5 7H13V12H3Z" fill="url(#flap)"/>
+<path d="M6.5 9.5H10.5V7.5L15.5 11.5L10.5 15.5V13.5H6.5Z" fill="url(#a)" stroke="url(#ae)" stroke-linejoin="round"/>
+</svg>

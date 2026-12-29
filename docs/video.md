@@ -44,7 +44,7 @@ resumes, and uses your proxy settings:
 
 You can install them ahead of time too: in **Helpers...**, a helper that isn't there yet says *Not installed yet*, and **Install yt-dlp**, **Install ffmpeg** or **Install gallery-dl** in its row downloads MDM's own copy, checked the same way, and keeps it up to date from then on. Where MDM has no copy for your system, the button is greyed out and the row says what to do instead.
 
-Both are kept in a `tools` folder in MDM's data folder. For YouTube, yt-dlp also needs a JavaScript runtime, which MDM can download too: see [A JavaScript runtime for YouTube](#javascript-runtime).
+Both are kept in a `tools` folder in MDM's data folder. For YouTube, yt-dlp also needs a JavaScript runtime, which MDM can download too: see [A JavaScript runtime for YouTube](#javascript-runtime). To have yt-dlp read your own config file for MDM's videos as well (subtitles, thumbnails, SponsorBlock), tick **Use my yt-dlp config file**: see [Use my own yt-dlp settings](options-sites-logins.md#ytdlp-config).
 
 ### Keeping them up to date {#helper-updates}
 
@@ -56,6 +56,7 @@ Sites change all the time, and a newer yt-dlp is usually what makes a page that 
 - **The previous version stays**, so you can go back to it. Older ones are removed.
 - **A video that fails** with an error that usually means yt-dlp is out of date for the site (*Unable to extract*, *Unsupported URL*, YouTube's *Sign in to confirm you're not a bot*, *HTTP Error 403*, a failed signature or *n challenge*, *Requested format is not available*), or a gallery whose gallery-dl reports an unexpected error: MDM looks for a newer version at once, installs it if there is one, and tries that download again with it, once. Its log says so. If there is none, the error stands as before.
 - **A check that fails** (no connection, GitHub busy) is tried again an hour later. It is written in MDM's log, never shown as an error.
+- **When MDM's own ffmpeg can't start** (a file of it was removed, damaged or blocked): the video download that needed it has MDM install the same or a newer build again, from the one MDM's installer brought or as **Install ffmpeg** does, with the same check, and then goes on. If the new copy can't start either, a security program is probably removing its files: the download says which folder to allow there, and MDM installs ffmpeg again at most once in 10 minutes. An ffmpeg you chose yourself is never replaced.
 
 In **Helpers...**, each of MDM's own copies says how it stands: *Up to date*, *Version X available*, *Updated to X*, or *Version X is ready: used once its downloads end*. **Update** gets the newest version of that one now, **Go back to X** uses the previous version again (automatic updates then wait for a version newer than the one you left; **Update** brings it back), and **Check for updates** checks them all. Untick **Keep MDM's helpers up to date automatically** to update only when you ask. While the connection is metered (a phone's hotspot or a capped plan, as Windows, or NetworkManager on Linux, marks it), the automatic checks wait for another network; tick **Also on a metered connection** to have them go on there too. **Update**, **Check for updates** and the check a failing video makes go on any connection. Programs you chose with **Use another program...**, and your system's copies, say *Updated by you*: MDM leaves them to you.
 
@@ -65,7 +66,7 @@ On the command line, `update-helpers` checks and updates them all and prints the
 
 MDM uses the yt-dlp, ffmpeg and gallery-dl it downloads and keeps up to date, on every system where it has a copy of its own to offer. A copy that happens to be on your computer (on your `PATH`, from pip, a package manager or Homebrew) is not used on its own: an old one there would make every video fail, and MDM couldn't update it. To use yours anyway, pick it with **Use another program...** (below). Only where MDM has no copy of its own for your system or processor (gallery-dl on macOS and on Linux on ARM, ffmpeg in a Flatpak, which comes with its runtime) does it use the one it finds on your `PATH` and in the usual package-manager folders, which your package manager keeps up to date.
 
-Already have yt-dlp or ffmpeg for another program? Use those instead of a second copy: in **Download video from a page**, click **Helpers...**, then **Use another program...** beside yt-dlp or ffmpeg, and choose the program. MDM runs it once to check that it is that program, and uses it from then on, the command line too. MDM doesn't update a program you chose: keep it up to date yourself (yt-dlp: `yt-dlp -U`, or your package manager). **Use MDM's own copy** goes back to the one MDM downloads and checks.
+Already have yt-dlp or ffmpeg for another program? Use those instead of a second copy: in **Download video from a page**, click **Helpers...**, then **Use another program...** beside yt-dlp or ffmpeg, and choose the program. MDM runs it once to check that it is that program, and uses it from then on, the command line too. A yt-dlp older than 2023.03.03 is refused, with a message that says so: it doesn't know every option MDM may need. One chosen earlier that is too old is asked its version again once you update it. MDM doesn't update a program you chose: keep it up to date yourself (yt-dlp: `yt-dlp -U`, or your package manager). **Use MDM's own copy** goes back to the one MDM downloads and checks; when a video fails in a way an out-of-date yt-dlp does, **Download video** says so and offers that button.
 
 ![The Helpers window: yt-dlp, ffmpeg and gallery-dl, each with Use another program... and its Install button, and the JavaScript runtime for YouTube](images/help/video-helpers.webp)
 *Helpers...: use your own yt-dlp or ffmpeg instead.*
@@ -201,9 +202,19 @@ To keep a video's subtitles without the video (to read them, translate them, or 
 From the browser, the video button's menu has **Subtitles only** once MDM has looked the video up and found subtitles: one click saves them without opening the window, in the language picked among the menu's **Subtitles** chips (the one checked when the menu opens is the subtitles last chosen in **Download video**, when the video has them), else the one the window would pick (unless Options ask to see Download File Info first, as for a quality chosen there).
 
 - Only the subtitle files are saved, as they would be beside the video: SRT with ffmpeg, the site's own format (often WebVTT, `.vtt`) without it. The video and its sound aren't downloaded.
+- YouTube's automatic subtitles overlap, each line staying on under the next one. In the SRT files MDM saves, a line ends when the next begins (put into a video, they stay as the site gave them).
 - The download's row is the first subtitle file; the others are saved beside it.
 - **Put them into the video**, **Only a part** and the chapters are greyed: there is no video.
 - If the site refuses them, MDM asks once more after 20 seconds, as for a video; if none comes, the download fails and says so.
+
+### Only the thumbnail {#thumbnail-only}
+
+To keep the picture a site shows for a video, without the video, choose **Thumbnail only** in the qualities, just before **Subtitles only**, and click **Download Now**. The browser's video button has it in its menu too, once MDM has looked the video up and found a picture: one click saves it without opening the window.
+
+- MDM saves the largest picture the site has. If the largest can't be had, it takes the next one.
+- The file is named as the video would be, and it's a JPEG: `My video.jpg`. A WebP or PNG picture is made a JPEG with ffmpeg. One with see-through parts keeps its own type, and so does any picture when ffmpeg isn't there.
+- The video and its sound aren't downloaded, so **Subtitles**, **Only a part**, the chapters and the file type are greyed.
+- When the site has no picture for the video, **Download Now** is greyed and says so, and the browser's menu leaves the line out. A playlist's window doesn't have it.
 
 ### Subtitles the page's own player shows
 
@@ -261,7 +272,7 @@ Paste the address of a playlist (`youtube.com/playlist?list=…`) or a channel's
 - **The sound's language**: every video of the list downloads with **Options → Regional → Videos' sound**'s language when it has it, else its original ([The sound's language](#sound-language)).
 - **Quality** applies to every video: **Best quality**, **Most compatible (H.264 + AAC)** (each video's best H.264 picture with AAC sound; a video that has none isn't downloaded), **Up to** a height (each video at that height, or the nearest below it), **Audio only, original**, **Audio only MP3**, **Audio only OPUS** or **Audio only FLAC**. Without ffmpeg, only the qualities that come with their sound are offered, and no MP3, Opus or FLAC. The box after it saves every video as an MP4 or an **MKV** ([MP4 or MKV](#container)).
 - The videos go into a folder named after the list, inside **Save to**, each under its own title, or under the name **File names** makes for it (see [A playlist's file names](#playlist-file-names)).
-- **Subtitles** applies to every video, as for a single one ([Subtitles](#subtitles)): saved beside each video, or put into it with **Put them into the video** (ffmpeg). The videos aren't looked up one by one, so the list offers **All the uploader's**, the language you chose last time, your interface language and English, each from the uploader or the site's automatic captions. A video that doesn't have the language chosen is saved without subtitles. A sound-only quality has none.
+- **Subtitles** applies to every video, as for a single one ([Subtitles](#subtitles)): saved beside each video, or put into it with **Put them into the video** (ffmpeg). The videos aren't looked up one by one, so the list offers **All the uploader's**, the language you chose last time, your interface language and English, each from the uploader or the site's automatic captions, and **Each video's own language**: the one it is spoken in, from the uploader when they gave it, else automatic, never a translation. A video that doesn't have the language chosen is saved without subtitles. A sound-only quality has none. **Subtitles only**, the last quality, saves just the subtitles of every video, and starts on **Each video's own language**.
 
 **Download Now** adds each video as its own download and starts the main queue, which runs as many at once as you set in the [Scheduler](queues-and-scheduler.md) (**Download N files at the same time**). **Later** adds them without starting. Adding more than 500 at once asks first.
 
@@ -284,7 +295,7 @@ The line under the box shows the first ticked video's file name. For example, `{
 - The fields are what the site lists with the playlist, without looking each video up. A field it doesn't list for a video is left out with the text that joins it: `{channel} - {date} - {title}` without a date gives `Video Lab - Segmented downloads, explained.mp4`. YouTube's playlists and channels don't list upload dates.
 - Names are cleaned as every name a site gives is: characters Windows doesn't allow become `_`, a name too long for its folder is shortened, and a name already taken gets a number, `(1)`.
 
-A page address that points at one video inside a playlist or a mix (for example `watch?v=…&list=…`) downloads that one video, never the whole list.
+A YouTube address that points at one video inside a playlist (for example `watch?v=…&list=…`), pasted into **Add URL** or shared with MDM on a phone, asks first, before anything is looked up: **This video** downloads that one video, **The whole playlist** lists the playlist as its own address (`youtube.com/playlist?list=…`) does. Closing the question adds nothing. A video inside one of YouTube's automatic mixes (`list=RD…`) or your own **Watch later** or liked videos (`list=WL`, `LL`, `LM`) downloads that one video without asking, as YouTube doesn't show a mix, nor your own lists without your sign-in, as a playlist to list (YouTube Music's own playlists, `list=RDCLAK5uy_…`, do ask); so does an address looked up in **Page address**.
 
 ## Speed limits
 
@@ -323,7 +334,8 @@ cookies, the small files that keep you signed in.
   and pick that file with **...**. See [A cookie file](#a-cookie-file).
 
 Signed in, YouTube sometimes refuses what it gives a visitor: its servers answer the video with
-*HTTP Error 403: Forbidden*, or the look-up with its bot check, where a private window plays it.
+*HTTP Error 403: Forbidden*, or the look-up with its bot check or *The page needs to be
+reloaded*, where a private window plays it.
 When YouTube refuses a video anyone may watch that way, MDM looks it up once more without your
 cookies, as a private window would, and the download's log says so. A private, members' or
 age-restricted video keeps them.
@@ -404,6 +416,8 @@ A new list isn't published by the workflow itself: it pushes it to a `user-agent
 To replace a test video: pick a public video that has been up for years, check that yt-dlp finds it (`python tools/useragents/update.py probe --env check --yt-dlp <yt-dlp> --js-runtime node --videos-only`), change its entry in `videos.json` (its site, id, address, why it was chosen and the day it was checked), keep two per site in the same order, and say why in the pull request.
 
 ## If a video won't download
+
+Which sites work, and the usual reasons a video fails or lists a lower quality than the browser plays: [Which sites can MDM download videos from?](guide-video-sites.md) For [Facebook](guide-video-facebook.md) and [Instagram](guide-video-instagram.md), see their own guides.
 
 - Hover over the download's **Status**, or open its progress window, to read yt-dlp's message.
 - **No video this can download on that page** means yt-dlp found nothing on the page. Check that the address is the video's own page.

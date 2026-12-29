@@ -277,13 +277,13 @@ MDM on your phone: downloads that keep going in the background, video, torrents,
 
 ### Play edition and APK edition {#f35}
 
-Two editions: the Google Play one does not download from YouTube; the APK from GitHub does, and keeps its own helpers current. Not released yet.
+Two editions: the APK from GitHub, out now, downloads from YouTube too and keeps its own helpers current; the Google Play edition, which does not download from YouTube, comes later.
 
 *Coming in 0.6* · Android · [Android](/android.html)
 
 ### A browser with ads blocked {#f36}
 
-MDM's own browser on Android blocks ads and trackers, hands downloads to MDM with the right name and sign-in, and shows Video found on pages that play a video. Not released yet.
+MDM's own browser on Android blocks ads and trackers, hands downloads to MDM with the right name and sign-in, and shows Video found on pages that play a video.
 
 *Coming in 0.6* · Android · [Android](/android.html)
 
@@ -413,7 +413,7 @@ A small window of the running downloads that stays on top while the main window 
 
 ### Windows that stack in a corner {#f111}
 
-When several downloads start together, their progress windows line up in a corner of the screen instead of piling up over each other.
+When several downloads start together, their progress windows line up in a corner of the screen instead of piling up over each other. After 0.6.1 they open over each other, a step apart, and the corner is a choice in Options.
 
 *Coming in 0.6* · Windows, macOS, Linux · [Download manager news](/news.html)
 
@@ -718,12 +718,6 @@ Help > About and the phone's Settings link to the website's policy in your langu
 The FAQ and Troubleshooting explain a helper install that times out, and why an antivirus can flag a new unsigned program.
 
 *Coming in 0.6* · other · [Questions and answers](/faq/)
-
-### Translate in your browser {#f121}
-
-Every language's texts are on Weblate: rewrite a poor translation or approve a good one, and the change comes back to MDM.
-
-*Coming in 0.6* · other · [Languages](/features/languages.html)
 
 ### Crash reports, sent for you if you want {#f122}
 

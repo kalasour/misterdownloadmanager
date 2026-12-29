@@ -773,10 +773,14 @@ fn kit_bar(ui: &Ui, id: Id, around: Rect, items: &[Action]) -> (Option<Action>, 
             ui.painter().add(shadow.as_shape(r, 8.0));
             ui.painter().rect_filled(r, 8.0, t.container_high);
             // In a right-to-left language the first item is on the right, as Android's is.
-            let mut x = if crate::i18n::rtl() { r.max.x } else { r.min.x };
+            let mut x = if crate::direction::mirrored() {
+                r.max.x
+            } else {
+                r.min.x
+            };
             for (k, (a, g)) in items.iter().zip(galleys).enumerate() {
                 let iw = g.size().x + 32.0;
-                let ir = if crate::i18n::rtl() {
+                let ir = if crate::direction::mirrored() {
                     x -= iw;
                     Rect::from_min_size(pos2(x, r.min.y), vec2(iw, h))
                 } else {

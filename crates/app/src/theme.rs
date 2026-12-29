@@ -34,6 +34,10 @@ thread_local! {
 
 /// The active theme.
 pub fn current() -> &'static Theme {
+    #[cfg(test)]
+    if let Some(theme) = HERE.get() {
+        return theme;
+    }
     let generation = GENERATION.load(Ordering::Acquire);
     SEEN.with(|seen| {
         let (at, theme) = seen.get();
@@ -73,6 +77,24 @@ pub fn set(theme: Theme) {
     };
     *ACTIVE.write().unwrap_or_else(|e| e.into_inner()) = theme;
     GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The theme a test chose for its own thread ([`set_here`]).
+    static HERE: Cell<Option<&'static Theme>> = const { Cell::new(None) };
+}
+
+/// Makes the built-in theme `id` the active one for this thread alone, whatever theme the tests
+/// beside it choose meanwhile; None: the one they all share again.
+#[cfg(test)]
+pub(crate) fn set_here(id: Option<&str>) {
+    HERE.set(id.map(|id| {
+        crate::palette::builtins()
+            .into_iter()
+            .find(|b| b.id == id)
+            .expect("a built-in theme")
+    }));
 }
 
 /// Makes the theme with this id the active one: a built-in, or a file in the themes folder
@@ -615,7 +637,7 @@ const SCRIPT_LANGS: &[(&str, &str)] = &[
     ("si", "si"),
 ];
 
-/// Marks that neither the interface font nor the script fonts have (✔ ✖ ↩ ⇧ ⌘ ⌥ ⌦, and → on
+/// Marks that neither the interface font nor the script fonts have (✔ ✖ ↩ ⇧ ⌘ ⌥ ⌫, and → on
 /// Linux: #185): the system's symbol fonts, last in every family's chain, in every language,
 /// each one that is there. macOS keeps ✔ and ✖ in Zapf Dingbats, not in Apple Symbols.
 #[cfg(windows)]
@@ -628,7 +650,7 @@ const SYMBOL_FONTS: &[&str] = &["Apple Symbols.ttf", "ZapfDingbats.ttf"];
     not(any(windows, target_os = "macos")),
     all(test, feature = "android-core")
 ))]
-const SYMBOL_PATTERN: &str = ":charset=2024 2192 21a9 21e7 2318 2325 2326 2714 2716";
+const SYMBOL_PATTERN: &str = ":charset=2024 2192 21a9 21e7 2318 2325 232b 2714 2716";
 
 /// The symbol fonts, in fallback order ([`SYMBOL_FONTS`], [`SYMBOL_PATTERN`]).
 fn symbol_fonts() -> Vec<egui::FontData> {
@@ -2539,7 +2561,7 @@ fn load_fonts(ctx: &egui::Context, all: bool) {
 /// Font's file, when one is chosen, leads every family in its place. Every family falls back to
 /// the system's font (Tahoma has no Armenian or Georgian), then to the script fonts for `code`
 /// (all with `all`).
-fn font_definitions(code: &str, all: bool) -> egui::FontDefinitions {
+pub(crate) fn font_definitions(code: &str, all: bool) -> egui::FontDefinitions {
     let mut defs = egui::FontDefinitions::default();
     // View → Font (#1489): the chosen file leads the regular families (a theme's own font,
     // Tahoma's, stays behind it); the computer's own font follows as a fallback, then the
@@ -3553,6 +3575,21 @@ mod font_file_tests {
 /// "✔ Connected" in the browser offer window; "→" on Linux).
 #[cfg(test)]
 mod glyph_tests {
+
+    /// The signs of a Mac's keys (`chrome::mac_keys`) are in its symbol fonts.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_macs_key_symbols_have_a_font() {
+        let fonts = super::symbol_fonts();
+        for c in "⌘⇧⌥⌃⌫↩⎋⇥↑↓←→⇞⇟↖↘".chars() {
+            let c = c.to_string();
+            assert!(
+                fonts.iter().any(|f| super::covers(f.bytes(), f.index, &c)),
+                "{c} is in none of {:?}",
+                super::SYMBOL_FONTS
+            );
+        }
+    }
 
     /// A fonts folder holding only these files of Windows' own (copied from C:\Windows\Fonts),
     /// or None where one of them isn't installed.

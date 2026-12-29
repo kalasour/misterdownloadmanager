@@ -11,7 +11,8 @@ Short answers to the questions people ask about Mister Download Manager, each wi
 - [How do I start downloads without the Download File Info window?](guide-skip-download-windows.md) Also: the progress window and the Download complete window.
 - [Why does a download start before I click Start Download?](guide-skip-download-windows.md#starts-before-start) Also: [two windows open when a download starts](guide-skip-download-windows.md#two-windows), [the progress window won't minimize to the taskbar](guide-skip-download-windows.md#progress-on-taskbar), [one Download complete window for a playlist or a batch](guide-skip-download-windows.md#download-complete).
 - [Why doesn't MDM catch my downloads?](guide-mdm-not-catching-downloads.md) The checks, in order.
-- [What does "this site lets only browsers through; Alt+click the link" mean?](guide-site-lets-only-browsers-through.md)
+- [How do I let the extension work on every site and in private windows?](guide-browser-extension-permissions.md) Firefox's `about:addons`, Chrome's, Edge's and Brave's site access, and Snap or Flatpak browsers on Linux.
+- [What does "this site lets only browsers through; &lt;key&gt;+click the link" mean?](guide-site-lets-only-browsers-through.md)
 - [Tutorial: catch downloads from your browser](guide-catch-browser-downloads.md)
 
 ## Adding downloads
@@ -25,6 +26,7 @@ Short answers to the questions people ask about Mister Download Manager, each wi
 - [How do I stop MDM from seeding after a torrent finishes?](guide-stop-seeding.md) Also: share limits and the upload speed.
 - [How do I download only some files of a torrent?](guide-torrent-some-files.md)
 - [Why does Windows Firewall ask about MDM when a torrent starts?](guide-torrent-firewall.md)
+- [How do I put a torrent's files straight into my folder, without a folder of its own?](guide-torrent-some-files.md#no-folder) Also: why RSS and the command line still make one.
 - [How do I watch a torrent's video while it downloads (sequential download)?](torrents.md#download-in-order)
 
 ## Video
@@ -34,8 +36,13 @@ Short answers to the questions people ask about Mister Download Manager, each wi
 - [How do I choose a video's quality, MKV or only the sound?](guide-video-quality-format.md)
 - [How do I download a video's subtitles?](guide-video-subtitles.md)
 - [How do I download a whole YouTube playlist or channel?](guide-video-playlist.md) Also: numbered file names.
+- [Why does MDM want Node.js or Deno for YouTube?](video.md#javascript-runtime) Also: using a runtime you already have.
+- [How do I make MDM use my own yt-dlp settings (my config file)?](options-sites-logins.md#ytdlp-config)
+- [How do I record a live stream, then stop and save it?](video.md#recording-a-live-stream)
 - [Tutorial: download a video from a page](guide-video-from-page.md)
-- [Which sites can MDM download videos from? (Instagram, Facebook, TikTok, X...)](video.md)
+- [Which sites can MDM download videos from, and why does one fail or stop at a lower quality?](guide-video-sites.md) Also: signing in, a lower quality, DRM.
+- [How do I download a video from Facebook?](guide-video-facebook.md) Also: reels, and a lower quality than in the browser.
+- [How do I download a video from Instagram?](guide-video-instagram.md) Reels and posts, signed in.
 
 ## Speed and connections
 
@@ -70,8 +77,17 @@ Short answers to the questions people ask about Mister Download Manager, each wi
 - [How do I send a download to my phone, or control MDM from it?](guide-send-to-phone.md)
 - [How do I move MDM's settings and download list to a new computer?](guide-move-to-new-computer.md) Also: only the settings.
 
+## Scripts and the command line
+
+- [How do I add a download from a script or the command line?](command-line.md#misterdownloadmanager-cli) Also: `--private` for a private window's download, starting and stopping a queue.
+
+## Installing on Linux
+
+- [Which Linux file do I take for my distribution?](linux.md) Then: [Ubuntu, Mint and Debian](linux-ubuntu-debian.md), [Fedora and openSUSE](linux-fedora-opensuse.md), [Arch, Manjaro and CachyOS](linux-arch.md), [the AppImage](linux-appimage.md); each with connecting your browser.
+
 ## Starting, updating and closing MDM
 
+- [How do I install MDM on a Mac and start it the first time?](guide-install-mac.md) Also: macOS's **Open Anyway**, and the welcome window.
 - [How do I stop MDM from starting with Windows?](guide-start-with-windows.md)
 - [Why doesn't MDM close when I click X?](guide-close-or-keep-running.md) Also: the tray, and minimizing to the taskbar.
 - [How do I update MDM to the newest version?](guide-update-mdm.md) Also: which version you have.

@@ -31,7 +31,8 @@ fn main() -> ExitCode {
     if name.as_deref() == Some("fake-ytdlp") {
         return fake_ytdlp();
     }
-    if name.as_deref() == Some("fake-ffmpeg") {
+    // `ffmpeg`: a copy of MDM's own, as its archive names it (`repair_checks`).
+    if matches!(name.as_deref(), Some("fake-ffmpeg" | "ffmpeg")) {
         return fake_ffmpeg();
     }
     if name.as_deref() == Some("fake-ffprobe") {
@@ -45,23 +46,63 @@ fn main() -> ExitCode {
             println!("fake_ytdlp: the bot check's checks ok");
             return ExitCode::SUCCESS;
         }
+        // `MDM_FAKE_ONLY=unmerged`: only the checks of streams yt-dlp left apart (#3540).
+        if std::env::var_os("MDM_FAKE_ONLY").is_some_and(|o| o == "unmerged") {
+            unmerged_checks(&me);
+            return ExitCode::SUCCESS;
+        }
+        // `MDM_FAKE_ONLY=repair`: only MDM's own ffmpeg installed again (#3540).
+        if std::env::var_os("MDM_FAKE_ONLY").is_some_and(|o| o == "repair") {
+            repair_checks(&me);
+            return ExitCode::SUCCESS;
+        }
+        // `MDM_FAKE_ONLY=subs`: only the subtitles saved alone (#2542).
+        if std::env::var_os("MDM_FAKE_ONLY").is_some_and(|o| o == "subs") {
+            subs_only_checks(&me);
+            println!("fake_ytdlp: the subtitles' checks ok");
+            return ExitCode::SUCCESS;
+        }
+        // `MDM_FAKE_ONLY=tracks`: only the saved file's tracks (#3527).
+        if std::env::var_os("MDM_FAKE_ONLY").is_some_and(|o| o == "tracks") {
+            tracks_checks(&me);
+            println!("fake_ytdlp: the tracks' checks ok");
+            return ExitCode::SUCCESS;
+        }
+        // `MDM_FAKE_ONLY=thumbnail`: only the picture saved alone (#3524).
+        if std::env::var_os("MDM_FAKE_ONLY").is_some_and(|o| o == "thumbnail") {
+            thumbnail_only_checks(&me);
+            println!("fake_ytdlp: the thumbnail's checks ok");
+            return ExitCode::SUCCESS;
+        }
+        // `MDM_FAKE_ONLY=one_page`: only the videos of a page that is a list (#2731).
+        if std::env::var_os("MDM_FAKE_ONLY").is_some_and(|o| o == "one_page") {
+            one_page_checks(&me);
+            println!("fake_ytdlp: the checks of one page's videos ok");
+            return ExitCode::SUCCESS;
+        }
         private_cookie_checks(&me);
         proxy_checks(&me);
         held_output_checks(&me);
         checks(&me);
         subs_only_checks(&me);
+        thumbnail_only_checks(&me);
         job_checks(&me);
         merge_checks(&me);
         container_checks(&me);
         list_checks(&me);
+        one_page_checks(&me);
         preloaded_checks(&me);
         engine_checks(&me);
+        unmerged_checks(&me);
+        repair_checks(&me);
+        start_stage_checks(&me);
         recording_checks(&me);
         live_ends_checks(&me);
         long_name_checks(&me);
         saved_checks(&me);
         live_checks(&me);
         part_checks(&me);
+        tracks_checks(&me);
         println!("fake_ytdlp: ok");
         return ExitCode::SUCCESS;
     }
@@ -77,7 +118,8 @@ fn main() -> ExitCode {
 }
 
 /// What the fake does, from a file beside the output: `refuse-always` (English is refused every
-/// time) or `refuse-once` (the first time only).
+/// time) or `refuse-once` (the first time only; `refuse-for:<seconds>`: so, with the site's
+/// `Retry-After`). `overlap`: subtitles whose lines stay until after the next one came.
 fn mode(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("mode.txt")).unwrap_or_default()
 }
@@ -111,6 +153,25 @@ fn holder(file: &Path) {
         .spawn();
 }
 
+/// A cookie no site gave: what a request's header holds in the checks.
+const MADE_UP: &str = "made-up-cookie-value";
+
+/// What libcurl writes on the error output with `--print-traffic`.
+fn curl_talks(after: &str) {
+    use std::io::Write;
+    let mut o = std::io::stderr().lock();
+    let _ = o.write_all(b"* Server certificate: \xde\xfd\n");
+    for _ in 0..15 {
+        let _ = write!(
+            o,
+            "* Connected to video.example\n> GET /subs HTTP/2\r\nHost: video.example\r\n\
+             cookie: SID={MADE_UP}\r\n\r\n< HTTP/2 429 \r\n< retry-after: {after}\r\n\
+             < set-cookie: SID={MADE_UP}\r\n< \r\n"
+        );
+    }
+    let _ = write!(o, "> GET /subs HTTP/2\r\ncookie: SID={MADE_UP}\r\n");
+}
+
 /// Raw bytes on stdout (a line in another code page than UTF-8, #79).
 fn out_bytes(b: &[u8]) {
     use std::io::Write;
@@ -123,6 +184,10 @@ fn out_bytes(b: &[u8]) {
 const PAGE: &str = r#"{"title": "Talk", "language": "ru", "formats": [
     {"format_id": "18", "ext": "mp4", "height": 360, "vcodec": "avc1", "acodec": "mp4a"}],
     "automatic_captions": {"en": [{"name": "English"}], "ru": [{"name": "Russian"}]}}"#;
+
+/// Automatic subtitles as YouTube gives them: a line stays on under the next one.
+const OVERLAPPING: &str = "1\n00:00:00,000 --> 00:00:05,000\nfirst\n\n\
+2\n00:00:02,000 --> 00:00:07,000\nsecond\n\n3\n00:00:09,000 --> 00:00:10,000\nthird\n";
 
 fn fake_ytdlp() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -226,6 +291,13 @@ fn fake_ytdlp() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+    if has("-J") && video.ends_with("v=reload00000") && has("--cookies") {
+        eprint!(
+            "{}",
+            include_str!("fixtures/ytdlp-refusals/page-reload.stderr")
+        );
+        return ExitCode::FAILURE;
+    }
     // #3370: `cloudflare` beside the fake: the page behind Cloudflare's bot check, which yt-dlp's
     // generic extractor gets past only impersonating a browser, in its own words.
     if has("-J")
@@ -240,6 +312,16 @@ fn fake_ytdlp() -> ExitCode {
     if has("-J") && video.ends_with("v=members0000") {
         eprint!("{}", include_str!("fixtures/ytdlp-refusals/members.stderr"));
         return ExitCode::FAILURE;
+    }
+    // #2731: a page that is itself a list (`page.json` with entries), listed: a line for each.
+    if has("-j") && has("--flat-playlist") {
+        let page = std::fs::read_to_string(home.join("page.json")).expect("a page of videos");
+        let page: serde_json::Value = serde_json::from_str(&page).expect("json");
+        for mut entry in page["entries"].as_array().expect("entries").clone() {
+            entry["playlist_webpage_url"] = entry["webpage_url"].clone();
+            println!("{entry}");
+        }
+        return ExitCode::SUCCESS;
     }
     if has("-J") {
         // Each look-up counted beside the fake: the quality menu's is taken instead (A2).
@@ -296,6 +378,16 @@ fn fake_ytdlp() -> ExitCode {
     }
     // #769: the choice (`-O "MDMJ %()j"`), as yt-dlp prints it after choosing the formats.
     if after("-O").is_some_and(|o| o.starts_with("MDMJ")) {
+        // `hold-choice` beside the fake: the choice waits for `go-choice` (30 s at most), a
+        // moment that the run is caught in, as yt-dlp's own start and choice take one.
+        if home.join("hold-choice").exists() {
+            let _ = std::fs::write(home.join("choosing"), "");
+            let end = Instant::now() + Duration::from_secs(30);
+            while !home.join("go-choice").exists() && Instant::now() < end {
+                // sleep-ok: a poll for `go-choice`, under the deadline above
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         let info =
             std::fs::read_to_string(after("--load-info-json").expect("a page")).expect("the page");
         let info: serde_json::Value = serde_json::from_str(&info).expect("json");
@@ -536,6 +628,16 @@ fn fake_ytdlp() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+    // The site refuses yt-dlp as well.
+    if mode == "refused" {
+        eprintln!("ERROR: unable to download video data: HTTP Error 403: Forbidden");
+        return ExitCode::FAILURE;
+    }
+    // yt-dlp fails for a reason of its own: the disk is full.
+    if mode == "full" {
+        eprintln!("ERROR: unable to write data: [Errno 28] No space left on device");
+        return ExitCode::FAILURE;
+    }
     // #94: a media server that resolved when looked up doesn't when downloading, once.
     if mode == "dns-once" && tried == 0 {
         eprintln!(
@@ -595,7 +697,12 @@ fn fake_ytdlp() -> ExitCode {
         return ExitCode::FAILURE;
     }
     println!("MDMP 1024 4096 NA 1000 18");
-    println!("MDMQ 18 640x360");
+    // #3527: a sound chosen, as yt-dlp says its resolution.
+    if mode == "sound-choice" {
+        println!("MDMQ 140 audio only");
+    } else {
+        println!("MDMQ 18 640x360");
+    }
     // #79: it falls over mid-way, leaving a helper running (Windows: the launcher's child).
     if mode == "crash" {
         let me = std::env::current_exe().unwrap();
@@ -629,11 +736,40 @@ fn fake_ytdlp() -> ExitCode {
         std::thread::sleep(Duration::from_secs(secs.trim().parse().unwrap_or(1)));
     }
     let langs = after("--sub-langs").unwrap_or_default();
+    // Which subtitles each run asked for, for the checks.
+    if !langs.is_empty() {
+        use std::io::Write;
+        let of = |flag: &'static str| if has(flag) { flag } else { "" };
+        let mut asked = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("subs-asked.txt"))
+            .unwrap();
+        let (own, auto) = (of("--write-subs"), of("--write-auto-subs"));
+        writeln!(asked, "{langs} {own}{auto}").unwrap();
+    }
     for lang in langs.split(',').filter(|l| !l.is_empty()) {
         let refused = lang == "en" && (mode == "refuse-always" || tried == 0);
         if refused {
             let why =
                 "Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests";
+            // What `--print-traffic` adds: the site's answer, on the output.
+            if let Some(secs) = mode.strip_prefix("refuse-for:")
+                && has("--print-traffic")
+            {
+                println!("reply: 'HTTP/1.1 429 Too Many Requests\\r\\n'");
+                println!("header: Retry-After: {}", secs.trim());
+            }
+            // The same from libcurl, for a site yt-dlp asks as a browser: on the error output,
+            // only the first line of the request marked, and more lines than MDM keeps.
+            if mode.starts_with("curl-") && has("--print-traffic") {
+                eprintln!("WARNING: {why}");
+                curl_talks(mode.strip_prefix("curl-refuse-for:").unwrap_or("9").trim());
+                if mode == "curl-dies" {
+                    return ExitCode::FAILURE;
+                }
+                continue;
+            }
             if has("--ignore-errors") {
                 eprintln!("WARNING: {why}");
                 continue;
@@ -642,7 +778,12 @@ fn fake_ytdlp() -> ExitCode {
             return ExitCode::FAILURE;
         }
         let file = template.replace("%(ext)s", &format!("{lang}.srt"));
-        std::fs::write(file, "1\n00:00:00,000 --> 00:00:01,000\nHello\n").unwrap();
+        let text = if mode == "overlap" {
+            OVERLAPPING
+        } else {
+            "1\n00:00:00,000 --> 00:00:01,000\nHello\n"
+        };
+        std::fs::write(file, text).unwrap();
     }
     // #569: the format asked for, for the checks.
     std::fs::write(dir.join("format.txt"), &format).unwrap();
@@ -672,6 +813,39 @@ fn fake_ytdlp() -> ExitCode {
                 .collect(),
             None => vec![output.clone()],
         };
+        // #3540: several streams are joined only with an ffmpeg it can run, the one
+        // `--ffmpeg-location` names (the program, or `ffmpeg` in the folder named). One it can't
+        // start (a library of it missing or blocked, a file that is no program) or doesn't find
+        // there: as yt-dlp, a warning, the streams left apart, the run ended well, and the
+        // joined file named all the same.
+        if streams.len() > 1
+            && let Some(location) = after("--ffmpeg-location")
+        {
+            let named = Path::new(&location);
+            let program = if named.is_dir() {
+                named.join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX))
+            } else {
+                named.to_owned()
+            };
+            // An empty program is none for yt-dlp (Python starts it without a shell), though on
+            // macOS Rust's Command has the shell run it as a script that ends well.
+            let runs = std::fs::metadata(&program).is_ok_and(|m| m.len() > 0)
+                && Command::new(&program)
+                    .arg("-version")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+            if !runs {
+                println!("MDMQ {} 1920x1080", chosen["format_id"].as_str().unwrap());
+                eprintln!(
+                    "WARNING: You have requested merging of multiple formats but ffmpeg is not installed. The formats won't be merged"
+                );
+                println!("MDMF {output}");
+                return ExitCode::SUCCESS;
+            }
+        }
         let mut merged = Vec::new();
         for s in &streams {
             match std::fs::read(s) {
@@ -882,6 +1056,7 @@ fn part_checks(me: &Path) {
     let lab = rt.block_on(LabServer::start(Config::default())).unwrap();
     let engine = |limit: Option<u64>| mdm_tools::streams::Engine {
         handle: rt.handle().clone(),
+        named_over_https: false,
         opts: mdm_engine::Options {
             max_connections: 4,
             retry_delay: Duration::from_millis(50),
@@ -1336,6 +1511,107 @@ fn fake_list(list: &str, whole: bool, items: Option<String>, quiet: bool) -> Exi
     ExitCode::SUCCESS
 }
 
+/// #2731: a page that is itself a list of videos, all with the page's own address (a Steam store
+/// page's trailers): listed, then the second and the third downloaded, each saves its own bytes;
+/// still its own once a new video at the top has moved them; and none once it is gone.
+fn one_page_checks(me: &Path) {
+    use mdm_labserver::{Config, LabServer, content};
+    use mdm_tools::playlist::Listing;
+    const SIZE: u64 = 1 << 20;
+    const PAGE_URL: &str = "https://store.example/app/105600/";
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let lab = rt.block_on(LabServer::start(Config::default())).unwrap();
+    // The videos `seeds`, in this order: their ids and titles count, as yt-dlp's for Steam.
+    let page = |seeds: &[u64]| {
+        let entries: Vec<_> = (1..)
+            .zip(seeds)
+            .map(|(place, seed)| {
+                serde_json::json!({
+                    "id": format!("105600-{place}"),
+                    "title": format!("A game video {place}"),
+                    "ext": "mp4",
+                    "webpage_url": PAGE_URL,
+                    "playlist_index": place,
+                    "thumbnail": format!("https://cdn.example/apps/{seed}/movie.jpg?t={place}"),
+                    "formats": [{"format_id": "18", "ext": "mp4", "protocol": "https",
+                        "filesize": SIZE, "vcodec": "avc1", "acodec": "mp4a", "height": 360,
+                        "url": lab.url(&format!("/gen/1M/v.mp4?seed={seed}"))}],
+                })
+            })
+            .collect();
+        serde_json::json!({"_type": "playlist", "title": "A game", "entries": entries}).to_string()
+    };
+    let tools = tempfile::tempdir().unwrap();
+    let exe = fake_in(me, tools.path());
+    let shows =
+        |seeds: &[u64]| std::fs::write(tools.path().join("page.json"), page(seeds)).unwrap();
+    let ends = Instant::now() + Duration::from_secs(120);
+    let download = |url: &str| {
+        let out = tempfile::tempdir().unwrap();
+        let engine = mdm_tools::streams::Engine {
+            handle: rt.handle().clone(),
+            opts: Default::default(),
+            named_over_https: false,
+        };
+        let job = VideoJob::start(
+            &exe,
+            url,
+            "18",
+            out.path(),
+            "Trailer",
+            None,
+            None,
+            None,
+            &Default::default(),
+            &Subs::default(),
+            Some(engine),
+        )
+        .expect("started");
+        loop {
+            let p = job.progress();
+            match &p.state {
+                State::Running => {}
+                State::Done(file) => return Ok(std::fs::read(file).unwrap()),
+                State::Failed(e) => return Err(e.clone()),
+                other => panic!("{other:?}"),
+            }
+            assert!(Instant::now() < ends, "still running: {:?}", log_of(&p));
+            // sleep-ok: a pause between polls, bounded by the deadline above.
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let bytes = |seed: u64| {
+        let mut b = vec![0; SIZE as usize];
+        content::fill(seed, 0, &mut b);
+        b
+    };
+
+    shows(&[1, 2, 3]);
+    let list = Listing::start(&exe, PAGE_URL, &Default::default(), 1, None).unwrap();
+    while !list.progress().done {
+        assert!(Instant::now() < ends, "still listing");
+        // sleep-ok: a pause between polls, bounded by the deadline above.
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let listed = list.entries_from(0);
+    assert_eq!(listed.len(), 3, "{:?}", list.progress());
+    // As listed, then with a new video at the top.
+    for seeds in [&[1, 2, 3][..], &[9, 1, 2, 3]] {
+        shows(seeds);
+        for seed in [2, 3] {
+            let saved = download(&listed[seed as usize - 1].url).expect("saved");
+            assert!(
+                saved == bytes(seed),
+                "video {seed} of {seeds:?} saved another's bytes"
+            );
+        }
+    }
+    // The second gone, the third in its place.
+    shows(&[1, 3]);
+    let e = download(&listed[1].url).expect_err("another video saved");
+    assert!(e.contains("Add the page again"), "{e}");
+}
+
 /// What the fake MP4s start with (not MPEG-TS): not counted as what they play.
 const MARK: &[u8] = b"FAKEMP4 ";
 
@@ -1346,7 +1622,7 @@ const BYTES_PER_SECOND: f64 = 100_000.0;
 /// bytes (after [`MARK`]) at [`BYTES_PER_SECOND`], the file's and each stream's (an MP4: a picture
 /// and a sound; a recording's part: one). `ffprobe-mode.txt` beside it: `short` (an MP4 plays
 /// half as long), `short-sound` (an MP4's sound does), `estimate` (said estimated from the
-/// bitrate) or `fail` (it can't tell).
+/// bitrate), `fail` (it can't tell) or `sound-only` (a sound and no picture, #3527).
 fn fake_ffprobe() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let last = args.last().expect("a file");
@@ -1372,6 +1648,13 @@ fn fake_ffprobe() -> ExitCode {
     let (file, sound) = (half(mode.trim() == "short"), half(mode.trim() != ""));
     let stream =
         |kind: &str, d: f64| format!(r#"{{"codec_type": "{kind}", "duration": "{d:.6}"}}"#);
+    if mode.trim() == "sound-only" {
+        println!(
+            r#"{{"streams": [{}], "format": {{"duration": "{plays:.6}"}}}}"#,
+            stream("audio", plays)
+        );
+        return ExitCode::SUCCESS;
+    }
     let mut streams = vec![stream("video", file)];
     if mp4 {
         let sound = if mode.trim() == "short-sound" {
@@ -1395,6 +1678,11 @@ fn fake_ffprobe() -> ExitCode {
 /// error) or `linger` (its file there 2 s before it ends).
 fn fake_ffmpeg() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // #3540: asked its version, as yt-dlp asks it before it joins streams.
+    if args.iter().any(|a| a == "-version") {
+        println!("ffmpeg version 9.1-fake Copyright (c) the fake");
+        return ExitCode::SUCCESS;
+    }
     // #1662: its encoders, as MDM's own Windows build (LGPL: no x264) lists them.
     if args.iter().any(|a| a == "-encoders") {
         println!(
@@ -1709,13 +1997,36 @@ fn download_as(
     selector: &str,
     stem: &str,
 ) -> (mdm_tools::video::Progress, Vec<String>, tempfile::TempDir) {
+    download_page(me, mode, subs, selector, stem, None)
+}
+
+/// The same, of the page `page` (yt-dlp's JSON) instead of the fake's own.
+fn download_page(
+    me: &Path,
+    mode: &str,
+    subs: &Subs,
+    selector: &str,
+    stem: &str,
+    page: Option<&str>,
+) -> (mdm_tools::video::Progress, Vec<String>, tempfile::TempDir) {
     let tools = tempfile::tempdir().unwrap();
     let out = tempfile::tempdir().unwrap();
+    if let Some(page) = page {
+        std::fs::write(tools.path().join("page.json"), page).unwrap();
+    }
     std::fs::write(out.path().join("mode.txt"), mode).unwrap();
     let exe = fake_in(me, tools.path());
+    // A site that asks for hours is one of its own: every later check would wait for it.
+    let page_address = if mode == "refuse-for:7200" {
+        "https://busy.example/talk"
+    } else if mode.starts_with("curl-") {
+        "https://curl.example/talk"
+    } else {
+        "https://video.example/talk"
+    };
     let job = VideoJob::start(
         &exe,
-        "https://video.example/talk",
+        page_address,
         selector,
         out.path(),
         stem,
@@ -1810,6 +2121,91 @@ fn saved_checks(me: &Path) {
         "the progress waited {slowest:?} for the mark"
     );
     println!("saved_checks: marked before done; the slowest look at the progress took {slowest:?}");
+}
+
+/// #3527: a video whose saved file holds no picture (a stream of sound under a video's quality,
+/// its pieces joined and fixed up without a word) isn't complete: the download fails saying so,
+/// its file kept as it is and named for Delete. With a picture in it, or a sound chosen, or no
+/// ffprobe to tell, it is done as before.
+fn tracks_checks(me: &Path) {
+    // The fake as `mode`, MDM's ffprobe (the fake) as `ffprobe_mode`; `probe`: one beside ffmpeg.
+    let run = |mode: &str, ffprobe_mode: &str, probe: bool| {
+        let (tools, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(out.path().join("mode.txt"), mode).unwrap();
+        std::fs::write(out.path().join("ffprobe-mode.txt"), ffprobe_mode).unwrap();
+        let exe = fake_in(me, tools.path());
+        let ffmpeg = tools
+            .path()
+            .join(format!("fake-ffmpeg{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(me, &ffmpeg).unwrap();
+        if probe {
+            let ffprobe = tools
+                .path()
+                .join(format!("fake-ffprobe{}", std::env::consts::EXE_SUFFIX));
+            std::fs::copy(me, &ffprobe).unwrap();
+        }
+        let job = VideoJob::start(
+            &exe,
+            "https://video.example/talk",
+            "b",
+            out.path(),
+            "Talk",
+            None,
+            Some(&ffmpeg),
+            None,
+            &Default::default(),
+            &Subs::default(),
+            None,
+        )
+        .expect("started");
+        let end = Instant::now() + Duration::from_secs(60);
+        let p = loop {
+            let p = job.progress();
+            if p.state != State::Running {
+                break p;
+            }
+            assert!(Instant::now() < end, "still running: {p:?}");
+            // sleep-ok: the pause between polls of the job, under the deadline above
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        (p, out, tools)
+    };
+    // A video's quality (`18 640x360`), its file only sound: failed, not complete.
+    let (p, out, _tools) = run("", "sound-only", true);
+    let saved = out.path().join("Talk.mp4");
+    let State::Failed(e) = &p.state else {
+        panic!(
+            "a sound under a video's quality said {:?}: {:?}",
+            p.state,
+            log_of(&p)
+        )
+    };
+    assert!(e.contains("no picture") && e.contains("18 640x360"), "{e}");
+    assert_eq!(p.no_picture.as_deref(), Some("18 640x360"));
+    assert_eq!(
+        p.merge_failed,
+        Some(vec![saved.clone()]),
+        "named for Delete"
+    );
+    assert!(saved.is_file(), "the file stays as it is");
+    assert!(
+        log_of(&p)
+            .iter()
+            .any(|l| l.starts_with("Talk.mp4 holds only sound, no picture")),
+        "{:?}",
+        log_of(&p)
+    );
+    // A picture in it: done.
+    let (p, _out, _tools) = run("", "", true);
+    assert!(matches!(p.state, State::Done(_)), "{:?}", p.state);
+    assert_eq!(p.no_picture, None);
+    // A sound chosen: done, whatever it holds.
+    let (p, _out, _tools) = run("sound-choice", "sound-only", true);
+    assert!(matches!(p.state, State::Done(_)), "{:?}", p.state);
+    // No ffprobe beside ffmpeg to tell: done, as before.
+    let (p, _out, _tools) = run("", "sound-only", false);
+    assert!(matches!(p.state, State::Done(_)), "{:?}", p.state);
+    println!("tracks_checks: a sound under a video's quality failed, the rest done");
 }
 
 fn log_of(p: &mdm_tools::video::Progress) -> Vec<String> {
@@ -1987,6 +2383,207 @@ fn container_checks(me: &Path) {
     }
 }
 
+/// Pictures by their path, on 127.0.0.1, each request's path kept; a path without one is a 404.
+/// The threads end with the test's process.
+fn picture_server(
+    pictures: Vec<(&'static str, Vec<u8>)>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut lines = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+            let first = lines.next().and_then(Result::ok).unwrap_or_default();
+            while lines
+                .next()
+                .and_then(Result::ok)
+                .is_some_and(|l| !l.is_empty())
+            {}
+            let path = first.split(' ').nth(1).unwrap_or("/").to_owned();
+            let found = pictures.iter().find(|(p, _)| *p == path);
+            seen.lock().unwrap().push(path);
+            let (status, body) = match found {
+                Some((_, b)) => ("200 OK", b.as_slice()),
+                None => ("404 Not Found", &b""[..]),
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(body);
+        }
+    });
+    (base, asked)
+}
+
+/// #3524: Thumbnail only saves the video's picture and nothing else: the largest the page names,
+/// the next one when it isn't there; a JPEG as it came; no format asked for, and yt-dlp never
+/// run to download; a page that names no picture, or only ones that don't come, fails it, said
+/// so, with nothing left in the folder.
+fn thumbnail_only_checks(me: &Path) {
+    const SELECTOR: &str = "thumb:";
+    let jpeg = |n: u8| [&[0xFF, 0xD8, 0xFF, 0xE0][..], &[n; 64], &[0xFF, 0xD9]].concat();
+    let (base, asked) = picture_server(vec![
+        ("/small.jpg", jpeg(1)),
+        ("/large.jpg", jpeg(2)),
+        ("/page.html", b"<html>not a picture</html>".to_vec()),
+    ]);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let run = |thumbs: serde_json::Value| {
+        let tools = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let exe = fake_in(me, tools.path());
+        let mut page: serde_json::Value = serde_json::from_str(PAGE).unwrap();
+        for (k, v) in thumbs.as_object().unwrap() {
+            page[k] = v.clone();
+        }
+        std::fs::write(tools.path().join("page.json"), page.to_string()).unwrap();
+        asked.lock().unwrap().clear();
+        let job = VideoJob::start(
+            &exe,
+            "https://video.example/talk",
+            SELECTOR,
+            out.path(),
+            "Talk",
+            None,
+            None,
+            None,
+            &Default::default(),
+            // The last video's subtitles: not with a picture alone.
+            &Subs {
+                langs: vec!["en".into()],
+                automatic: true,
+                embed: false,
+            },
+            Some(mdm_tools::streams::Engine {
+                handle: rt.handle().clone(),
+                named_over_https: false,
+                opts: Default::default(),
+            }),
+        )
+        .expect("started");
+        let end = Instant::now() + Duration::from_secs(60);
+        let p = loop {
+            let p = job.progress();
+            if p.state != State::Running {
+                break p;
+            }
+            assert!(Instant::now() < end, "still running: {p:?}");
+            // sleep-ok: the pause between polls of the job, under the deadline above
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(out.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                (name, std::fs::read(e.path()).unwrap())
+            })
+            .collect();
+        files.sort();
+        (p, files, asked.lock().unwrap().clone())
+    };
+
+    // The largest, though the page's own `thumbnail` is a smaller one.
+    let sized = serde_json::json!([
+        {"url": format!("{base}/large.jpg"), "width": 1280, "height": 720},
+        {"url": format!("{base}/small.jpg"), "width": 320, "height": 180},
+    ]);
+    let (p, files, asked) = run(serde_json::json!({
+        "thumbnail": format!("{base}/small.jpg"), "thumbnails": sized}));
+    match &p.state {
+        State::Done(f) => assert_eq!(f.file_name().unwrap().to_string_lossy(), "Talk.jpg"),
+        other => panic!("thumbnail only: {other:?}"),
+    }
+    assert_eq!(
+        files,
+        [("Talk.jpg".to_owned(), jpeg(2))],
+        "the picture, and nothing else"
+    );
+    assert_eq!(asked, ["/large.jpg"]);
+    assert_eq!((p.downloaded, p.total), (70, Some(70)), "its own size");
+
+    // The largest isn't there, the next answers with a page: the one after them.
+    let (p, files, asked) = run(serde_json::json!({"thumbnails": [
+        {"url": format!("{base}/small.jpg"), "width": 320, "height": 180},
+        {"url": format!("{base}/gone.jpg"), "width": 1920, "height": 1080},
+        {"url": format!("{base}/page.html"), "width": 1280, "height": 720},
+    ]}));
+    assert!(matches!(p.state, State::Done(_)), "{:?}", p.state);
+    assert_eq!(files, [("Talk.jpg".to_owned(), jpeg(1))]);
+    assert_eq!(asked, ["/gone.jpg", "/page.html", "/small.jpg"]);
+
+    // None named, and none that comes: said so, nothing saved.
+    let failed = |p: &mdm_tools::video::Progress| match &p.state {
+        State::Failed(e) => e.clone(),
+        other => panic!("no picture: {other:?}"),
+    };
+    let (p, files, _) = run(serde_json::json!({}));
+    assert_eq!(failed(&p), "The site gives no thumbnail for this video");
+    assert!(files.is_empty(), "{files:?}");
+    let (p, files, _) = run(serde_json::json!({"thumbnail": format!("{base}/gone.jpg")}));
+    let why = failed(&p);
+    assert!(
+        why.starts_with("The video's thumbnail couldn't be downloaded: "),
+        "{why}"
+    );
+    assert!(why.contains("404"), "{why}");
+    assert!(files.is_empty(), "{files:?}");
+}
+
+/// The subtitles are refused, and asked for again after a pause: a file of the same name that
+/// another program saved meanwhile is neither written over nor said to be this download's.
+fn name_taken_check(me: &Path) {
+    let tools = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    std::fs::write(out.path().join("mode.txt"), "refuse-once").unwrap();
+    let job = VideoJob::start(
+        &fake_in(me, tools.path()),
+        "https://video.example/talk",
+        "subs:",
+        out.path(),
+        "Talk",
+        None,
+        None,
+        None,
+        &Default::default(),
+        &Subs {
+            langs: vec!["en".into()],
+            automatic: true,
+            embed: false,
+        },
+        None,
+    )
+    .expect("started");
+    let theirs = out.path().join("Talk.en.srt");
+    let end = Instant::now() + Duration::from_secs(120);
+    let p = loop {
+        let p = job.progress();
+        let waits = log_of(&p).iter().any(|t| t.contains("subtitles again in"));
+        if waits && !theirs.exists() {
+            std::fs::write(&theirs, "another program's").unwrap();
+        }
+        if p.state != State::Running {
+            break p;
+        }
+        assert!(Instant::now() < end, "still running: {p:?}");
+        std::thread::sleep(Duration::from_millis(20)); // sleep-ok: polls the job
+    };
+    assert_eq!(
+        p.state,
+        State::Failed(mdm_tools::ownfiles::NAME_TAKEN.into())
+    );
+    assert_eq!(
+        std::fs::read_to_string(&theirs).unwrap(),
+        "another program's"
+    );
+}
+
 /// #79 and #94: the job never gives up while yt-dlp works, never leaves it running when it does
 /// give up, and mends what a new look-up or a nearby quality can mend.
 /// #2542: Subtitles only saves the subtitles chosen and nothing else: yt-dlp is asked for no
@@ -2022,6 +2619,181 @@ fn subs_only_checks(me: &Path) {
         .collect();
     assert_eq!(side, ["Talk.ru.srt"]);
 
+    // Each video's own language: the one its page says it is in, automatic when the uploader
+    // gave none in it; never the first of the list, nor the uploader's translation.
+    let asked = |out: &tempfile::TempDir| {
+        std::fs::read_to_string(out.path().join("subs-asked.txt")).unwrap_or_default()
+    };
+    let own = Subs {
+        langs: vec![mdm_tools::video::ORIGINAL.into()],
+        automatic: false,
+        embed: false,
+    };
+    let page = |language: &str, subtitles: &str| {
+        format!(
+            r#"{{"title": "Talk", {language} "formats": [{{"format_id": "18", "ext": "mp4",
+            "height": 360, "vcodec": "avc1", "acodec": "mp4a"}}], "subtitles": {{{subtitles}}},
+            "automatic_captions": {{"en-orig": [{{"name": "English (Original)"}}],
+            "pt-orig": [{{"name": "Portuguese (Original)"}}], "pt": [{{"name": "Portuguese"}}],
+            "en": [{{"name": "English"}}]}}}}"#
+        )
+    };
+    let dubbed = page(r#""language": "pt","#, r#""en": [{"name": "English"}]"#);
+    let (p, files, out) = download_page(me, "", &own, SUBS_ONLY, "Talk", Some(&dubbed));
+    assert!(matches!(p.state, State::Done(_)), "{:?}", p.state);
+    assert_eq!(files, ["Talk.pt-orig.srt"]);
+    assert_eq!(asked(&out), "pt-orig --write-auto-subs\n");
+    let given = page(r#""language": "pt","#, r#""pt": [{"name": "Portuguese"}]"#);
+    let (_p, files, out) = download_page(me, "", &own, SUBS_ONLY, "Talk", Some(&given));
+    assert_eq!(files, ["Talk.pt.srt"], "the uploader's own first");
+    assert_eq!(asked(&out), "pt --write-subs\n");
+    // Its page doesn't say: said, and one taken.
+    let (p, files, _o) = download_page(me, "", &own, SUBS_ONLY, "Talk", Some(&page("", "")));
+    assert_eq!(files.len(), 1, "{files:?}");
+    let log = log_of(&p);
+    assert!(
+        log.iter()
+            .any(|t| t.starts_with("The site doesn't say which language the video is in")),
+        "{log:?}"
+    );
+    // In a language it has none in: nothing is asked for, nothing saved, said as "none".
+    let other = page(r#""language": "ja","#, "");
+    let (p, files, out) = download_page(me, "", &own, SUBS_ONLY, "Talk", Some(&other));
+    assert_eq!(
+        p.state,
+        State::Failed("No subtitles were saved: none in the video's own language (ja)".into())
+    );
+    assert!(files.is_empty(), "{files:?}");
+    assert_eq!(asked(&out), "");
+    // Beside a video too.
+    let (_p, files, _o) = download_page(me, "", &own, "b", "Talk", Some(&dubbed));
+    assert_eq!(files, ["Talk.mp4", "Talk.pt-orig.srt"]);
+
+    // The site's automatic lines end when the next one comes; the uploader's stay as given.
+    let text =
+        |out: &tempfile::TempDir| std::fs::read_to_string(out.path().join("Talk.ru.srt")).unwrap();
+    let (_p, _f, out) = download_as(me, "overlap", &subs(&["ru"]), SUBS_ONLY, "Talk");
+    assert_eq!(
+        text(&out),
+        OVERLAPPING.replace("--> 00:00:05,000", "--> 00:00:02,000")
+    );
+    let uploaders = Subs {
+        automatic: false,
+        ..subs(&["ru"])
+    };
+    let (_p, _f, out) = download_as(me, "overlap", &uploaders, SUBS_ONLY, "Talk");
+    assert_eq!(text(&out), OVERLAPPING);
+
+    // Spoken in Urdu, with only YouTube's translation into it: said, and nothing asked for.
+    let urdu = include_str!("fixtures/youtube-subs-urdu.json");
+    let (p, files, out) = download_page(me, "", &own, SUBS_ONLY, "Talk", Some(urdu));
+    assert_eq!(
+        p.state,
+        State::Failed(
+            "No subtitles were saved: none in the video's own language (ur), only the site's machine translation".into()
+        )
+    );
+    assert!(files.is_empty(), "{files:?}");
+    assert_eq!(asked(&out), "");
+
+    // A list: a video refused is set aside at once, the others go on. The third in a row means
+    // that the site slows MDM down: then it waits as long as the site asks, says so, and asks
+    // again.
+    mdm_tools::subs::save_a_list(true);
+    let en = subs(&["en"]);
+    let waits = |p: &mdm_tools::video::Progress| -> Vec<String> {
+        let log = log_of(p).into_iter();
+        log.filter(|t| t.contains("asking again in")).collect()
+    };
+    for _ in 0..2 {
+        let (p, files, out) = download_as(me, "refuse-for:4", &en, SUBS_ONLY, "Talk");
+        match &p.state {
+            State::Failed(e) => assert!(e.contains("too many requests"), "{e}"),
+            other => panic!("set aside: {other:?}"),
+        }
+        assert!(files.is_empty() && waits(&p).is_empty(), "{p:?}");
+        assert_eq!(asked(&out).lines().count(), 1, "asked for once");
+    }
+    let started = Instant::now();
+    let (p, files, _o) = download_as(me, "refuse-for:4", &en, SUBS_ONLY, "Talk");
+    assert_eq!(files, ["Talk.en.srt"], "{:?}", p.state);
+    assert!(started.elapsed() >= Duration::from_secs(4));
+    assert_eq!(
+        waits(&p),
+        ["The site refused several videos in a row (too many requests): asking again in 4 s"]
+    );
+    // A site asked through libcurl: its wait is read on the error output, and nothing of a
+    // request, its cookies least of all, comes into a message or the log.
+    let untold = |p: &mdm_tools::video::Progress| {
+        let all = format!("{p:?} {:?}", log_of(p));
+        for of_curl in [MADE_UP, "cookie", "< ", "Connected to"] {
+            assert!(!all.contains(of_curl), "{of_curl}: {all}");
+        }
+    };
+    for _ in 0..2 {
+        let (p, files, _o) = download_as(me, "curl-refuse-for:3", &en, SUBS_ONLY, "Talk");
+        match &p.state {
+            State::Failed(e) => assert!(e.contains("too many requests"), "{e}"),
+            other => panic!("set aside: {other:?}"),
+        }
+        assert!(files.is_empty() && waits(&p).is_empty(), "{p:?}");
+        untold(&p);
+    }
+    let (p, files, _o) = download_as(me, "curl-refuse-for:3", &en, SUBS_ONLY, "Talk");
+    assert_eq!(files, ["Talk.en.srt"], "{:?}", p.state);
+    assert_eq!(
+        waits(&p),
+        ["The site refused several videos in a row (too many requests): asking again in 3 s"]
+    );
+    untold(&p);
+    // yt-dlp ends with no word of its own: said as that, not in libcurl's last line.
+    let (p, files, _o) = download_as(me, "curl-dies", &en, SUBS_ONLY, "Talk");
+    assert!(matches!(p.state, State::Failed(_)), "{:?}", p.state);
+    assert!(files.is_empty(), "{files:?}");
+    untold(&p);
+    // It asks for hours: given up on, the next video not even asked for by a list.
+    for n in 1..=3 {
+        assert!(!mdm_tools::subs::gave_up("busy.example"), "{n}");
+        let (_p, files, _o) = download_as(me, "refuse-for:7200", &en, SUBS_ONLY, "Talk");
+        assert!(files.is_empty(), "{files:?}");
+    }
+    assert!(mdm_tools::subs::gave_up("busy.example"));
+    // Nor by a download whose turn comes now (the window starts several).
+    let (p, files, out) = download_as(me, "refuse-for:7200", &en, SUBS_ONLY, "Talk");
+    assert!(
+        matches!(&p.state, State::Failed(e) if e.contains("refuses more for now")),
+        "{:?}",
+        p.state
+    );
+    assert!(files.is_empty() && asked(&out).is_empty(), "{files:?}");
+    mdm_tools::subs::answered("busy.example");
+    // A translation refused, however often, is no sign of that.
+    let translation = page(r#""language": "pt","#, "").replace(
+        r#""en": [{"name": "English"}]"#,
+        r#""en": [{"name": "English", "url": "https://www.youtube.com/api/timedtext?lang=pt&tlang=en"}]"#,
+    );
+    for _ in 0..4 {
+        let (p, files, _o) = download_page(
+            me,
+            "refuse-always",
+            &en,
+            SUBS_ONLY,
+            "Talk",
+            Some(&translation),
+        );
+        assert!(files.is_empty() && waits(&p).is_empty(), "{:?}", p.state);
+        let log = log_of(&p);
+        assert!(
+            log.iter()
+                .any(|t| t.contains("en (the site's machine translation)")),
+            "{log:?}"
+        );
+    }
+    mdm_tools::subs::save_a_list(false);
+
+    // Another program saves a file of that name while it waits: it stays as it is.
+    name_taken_check(me);
+
     // Refused once: asked again after the pause, as beside a video.
     let (p, files, _o) = download_as(me, "refuse-once", &subs(&["en"]), SUBS_ONLY, "Talk");
     assert!(matches!(p.state, State::Done(_)), "{:?}", p.state);
@@ -2034,6 +2806,11 @@ fn subs_only_checks(me: &Path) {
         other => panic!("nothing saved: {other:?}"),
     }
     assert!(files.is_empty(), "{files:?}");
+    let log = log_of(&p);
+    let again = log
+        .iter()
+        .filter(|t| t.starts_with("Asking for the subtitles again"));
+    assert_eq!(again.count(), 1, "{log:?}");
 }
 
 fn job_checks(me: &Path) {
@@ -2423,6 +3200,132 @@ fn checks(me: &Path) {
     assert_eq!(p.sub_problems.len(), 1);
 }
 
+/// Download pressed once the qualities are listed: the run takes the look-up it was chosen
+/// from and starts. Until the first byte it says so (`Stage::Starting`, "Starting the video's
+/// download…"), never a row of zeros with nothing said; while it reads the page itself, that
+/// (`Stage::GettingVideo`).
+fn start_stage_checks(me: &Path) {
+    use mdm_labserver::{Config, LabServer};
+    use mdm_tools::video::{InfoSlot, Preloaded, Stage};
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let lab = rt.block_on(LabServer::start(Config::default())).unwrap();
+    let page = format!(
+        r#"{{"id": "talk", "title": "Talk", "ext": "mp4", "formats": [
+        {{"format_id": "18", "ext": "mp4", "protocol": "https", "filesize": 1048576,
+          "height": 360, "vcodec": "avc1", "acodec": "mp4a", "url": "{}"}}]}}"#,
+        lab.url("/gen/1M/v.mp4?seed=1")
+    );
+    let selector = "18/b[height=360][vcodec^=avc1]/b[height=360]";
+    let label = "360p MP4 · H.264";
+    let video = mdm_tools::resolve::parse(page.as_bytes()).expect("the page");
+    assert!(
+        mdm_tools::resolve::choices(&video, false)
+            .iter()
+            .any(|c| c.selector == selector && c.label == label),
+        "the menu offers it: {:?}",
+        mdm_tools::resolve::choices(&video, false)
+    );
+    let start = |tools: &Path, out: &Path, preloaded: Option<Preloaded>| {
+        let exe = fake_in(me, tools);
+        std::fs::write(tools.join("page.json"), &page).unwrap();
+        std::fs::write(tools.join("hold-choice"), "").unwrap();
+        VideoJob::start_with(
+            &exe,
+            "https://video.example/talk",
+            selector,
+            out,
+            "Talk",
+            None,
+            None,
+            None,
+            &Default::default(),
+            &Subs::default(),
+            Vec::new(),
+            preloaded,
+            Some(mdm_tools::streams::Engine {
+                handle: rt.handle().clone(),
+                named_over_https: false,
+                opts: Default::default(),
+            }),
+            None,
+            None,
+            mdm_tools::video::Container::Mp4,
+        )
+        .expect("started")
+    };
+    let until = |job: &VideoJob, what: &str, done: &dyn Fn(&mdm_tools::video::Progress) -> bool| {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            let p = job.progress();
+            if done(&p) {
+                return p;
+            }
+            assert!(
+                p.state == State::Running && Instant::now() < end,
+                "{what}: {:?} {:?}",
+                p.state,
+                log_of(&p)
+            );
+            // sleep-ok: the pause between polls of the job, under the deadline above
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    // From the look-up the menu listed: "starting" at once, through yt-dlp's choice.
+    let (tools, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let slot = InfoSlot::new(Instant::now());
+    slot.fill(page.as_bytes().to_vec(), false);
+    let preloaded = Preloaded {
+        slot,
+        selector: selector.into(),
+        label: label.into(),
+        merge: false,
+    };
+    let job = start(tools.path(), out.path(), Some(preloaded));
+    // Caught in yt-dlp's choice: the page in hand, nothing come, nothing connected yet.
+    let p = until(&job, "the choice", &|_| {
+        tools.path().join("choosing").exists()
+    });
+    assert_eq!(p.stage(), Stage::Starting, "{:?}", log_of(&p));
+    assert!(p.starting && p.downloaded == 0 && p.engine.is_none());
+    std::fs::write(tools.path().join("go-choice"), "").unwrap();
+    let p = until(&job, "done", &|p| p.state != State::Running);
+    assert!(
+        matches!(p.state, State::Done(_)),
+        "{:?}: {:?}",
+        p.state,
+        log_of(&p)
+    );
+    let looked = std::fs::read_to_string(tools.path().join("looked.txt")).unwrap_or_default();
+    assert_eq!(looked, "", "the menu's look-up, no other");
+
+    // Its own look-up (none kept): "getting the video" while the page is read, then starting.
+    let (tools, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let job = start(tools.path(), out.path(), None);
+    let p = job.progress();
+    assert!(
+        matches!(p.stage(), Stage::GettingVideo | Stage::Starting),
+        "{:?}",
+        p.stage()
+    );
+    let p = until(&job, "the choice", &|_| {
+        tools.path().join("choosing").exists()
+    });
+    assert_eq!(p.stage(), Stage::Starting, "{:?}", log_of(&p));
+    std::fs::write(tools.path().join("go-choice"), "").unwrap();
+    let p = until(&job, "done", &|p| p.state != State::Running);
+    assert!(
+        matches!(p.state, State::Done(_)),
+        "{:?}: {:?}",
+        p.state,
+        log_of(&p)
+    );
+    assert_eq!(
+        std::fs::read_to_string(tools.path().join("looked.txt")).unwrap_or_default(),
+        "1"
+    );
+}
+
 /// #769: MDM's engine downloads what yt-dlp chose, from a lab server: each stream over several
 /// connections, within yt-dlp's `http_chunk_size`, into the files yt-dlp then merges; a stopped
 /// one goes on from where it stopped; an address that expires is asked of yt-dlp again; a new
@@ -2433,6 +3336,7 @@ fn engine_checks(me: &Path) {
     let lab = rt.block_on(LabServer::start(Config::default())).unwrap();
     let engine = |connections: u32| mdm_tools::streams::Engine {
         handle: rt.handle().clone(),
+        named_over_https: false,
         opts: mdm_engine::Options {
             max_connections: connections,
             retry_delay: Duration::from_millis(50),
@@ -2731,6 +3635,341 @@ fn engine_checks(me: &Path) {
     println!("fake_ytdlp: the engine's checks ok");
 }
 
+/// A video of two streams on a lab server, which yt-dlp (the fake) joins with the ffmpeg it is given
+/// (#3540).
+struct TwoStreams {
+    rt: tokio::runtime::Runtime,
+    page: String,
+    _lab: mdm_labserver::LabServer,
+}
+
+impl TwoStreams {
+    fn new() -> TwoStreams {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let lab = rt
+            .block_on(mdm_labserver::LabServer::start(Default::default()))
+            .unwrap();
+        let page = format!(
+            r#"{{"id": "talk", "title": "Talk", "ext": "mp4", "formats": [
+        {{"format_id": "137", "ext": "mp4", "protocol": "https", "filesize": 262144,
+          "vcodec": "avc1", "acodec": "none", "url": "{}"}},
+        {{"format_id": "140", "ext": "m4a", "protocol": "https", "filesize": 65536,
+          "vcodec": "none", "acodec": "mp4a", "url": "{}"}}]}}"#,
+            lab.url("/gen/256K/v.mp4?seed=1"),
+            lab.url("/gen/64K/a.m4a?seed=2")
+        );
+        TwoStreams {
+            rt,
+            page,
+            _lab: lab,
+        }
+    }
+
+    /// Downloaded with `ffmpeg` to its end: how it ended, the files in its folder, and those the
+    /// download says it kept.
+    fn download(
+        &self,
+        me: &Path,
+        ffmpeg: &Path,
+    ) -> (mdm_tools::video::Progress, Vec<String>, Vec<String>) {
+        let (rt, page) = (&self.rt, &self.page);
+        let (tools, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(tools.path().join("page.json"), page).unwrap();
+        let exe = fake_in(me, tools.path());
+        let job = VideoJob::start(
+            &exe,
+            "https://video.example/talk",
+            "bv*+ba/b",
+            out.path(),
+            "Talk",
+            None,
+            Some(ffmpeg),
+            None,
+            &Default::default(),
+            &Subs::default(),
+            Some(mdm_tools::streams::Engine {
+                handle: rt.handle().clone(),
+                named_over_https: false,
+                opts: mdm_engine::Options {
+                    retry_delay: Duration::from_millis(50),
+                    ..Default::default()
+                },
+            }),
+        )
+        .expect("started");
+        let end = Instant::now() + Duration::from_secs(120);
+        let p = loop {
+            let p = job.progress();
+            if p.state != State::Running {
+                break p;
+            }
+            assert!(Instant::now() < end, "still running: {:?}", log_of(&p));
+            // sleep-ok: the pause between polls of the job, under the deadline above
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let mut files: Vec<String> = std::fs::read_dir(out.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            // The fake's own notes beside the download.
+            .filter(|n| !n.ends_with(".txt") && !n.ends_with(".log"))
+            .collect();
+        files.sort();
+        let kept: Vec<String> = p
+            .merge_failed
+            .iter()
+            .flatten()
+            .filter_map(|f| f.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .collect();
+        (p, files, kept)
+    }
+}
+
+/// #3540: a video whose picture and sound MDM's engine downloaded, then joined by yt-dlp with the
+/// ffmpeg MDM names. yt-dlp joins them only with an ffmpeg it can start: one it can't (a library
+/// of it missing or blocked: Windows ends it at once, 0xC0000135), or one it doesn't find where
+/// it was told (a program the person chose under another name, given by its folder), and yt-dlp
+/// only warns, leaves the streams apart, ends well and names the joined file it never made. The
+/// download said "yt-dlp said it saved the file, but it isn't there", every time it was tried
+/// again. MDM names the program itself, so one under any name is found and the video is saved;
+/// one that can't start fails the download saying so, why, and that the streams are kept.
+fn unmerged_checks(me: &Path) {
+    let two = TwoStreams::new();
+    let run = |ffmpeg: &Path| {
+        let (p, files, kept) = two.download(me, ffmpeg);
+        (p.state, files, kept)
+    };
+    let exe = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+
+    // The person's own ffmpeg, under a name of its own (here the fake's), alone in its folder:
+    // found, and the video saved.
+    let mine = tempfile::tempdir().unwrap();
+    let named = mine.path().join(exe("fake-ffmpeg"));
+    std::fs::copy(me, &named).unwrap();
+    let (state, files, _) = run(&named);
+    println!("unmerged_checks: an ffmpeg under another name: {state:?}, {files:?}");
+    assert!(
+        matches!(&state, State::Done(f) if f.file_name().is_some_and(|n| n == "Talk.mp4")),
+        "an ffmpeg under another name is used: {state:?}, files {files:?}"
+    );
+    assert_eq!(files, ["Talk.mp4"], "joined, nothing left apart");
+
+    // An ffmpeg that can't start (a file that is no program, as a program whose library is
+    // missing or blocked looks to yt-dlp): the download fails saying so, the streams kept.
+    let broken = tempfile::tempdir().unwrap();
+    let dead = broken.path().join(exe("ffmpeg"));
+    std::fs::write(&dead, b"").unwrap();
+    let (state, files, kept) = run(&dead);
+    println!("unmerged_checks: an ffmpeg that can't start: {state:?}, {files:?}, kept {kept:?}");
+    let State::Failed(e) = &state else {
+        panic!("an ffmpeg that can't start fails the download: {state:?}, files {files:?}")
+    };
+    assert!(
+        e.contains("yt-dlp couldn't use ffmpeg") && e.contains(&dead.display().to_string()),
+        "the failure names ffmpeg and which one: {e}"
+    );
+    assert!(
+        e.contains("can't be started"),
+        "the failure says why ffmpeg couldn't be used: {e}"
+    );
+    assert!(!e.contains("said it saved"), "not the old words: {e}");
+    assert_eq!(
+        kept,
+        ["Talk.f137.mp4", "Talk.f140.m4a"],
+        "a merge that failed, its streams kept (the app says so, and Delete removes them): {e}"
+    );
+    assert_eq!(
+        files,
+        ["Talk.f137.mp4", "Talk.f140.m4a"],
+        "the streams kept for a Resume"
+    );
+    println!("unmerged_checks: ok");
+}
+
+/// MDM's own ffmpeg that can't start is installed again, and the video goes on (#3540): once for
+/// each failure, shared by the downloads that fail together, never over a copy the person chose,
+/// and not over and over when the new copy can't start either.
+fn repair_checks(me: &Path) {
+    use mdm_tools::ffmpeg;
+    use mdm_tools::video::FfmpegTrouble;
+    if !ffmpeg::available() {
+        println!("repair_checks: MDM has no ffmpeg of its own here");
+        return;
+    }
+    const VERSION: &str = "9.1.20261207";
+    let name = format!("ffmpeg{}", std::env::consts::EXE_SUFFIX);
+    let build = ffmpeg::build().unwrap();
+    // MDM's build as its archive brings it, `program` its ffmpeg, and the list that names it.
+    let files = tempfile::tempdir().unwrap();
+    let archive = |label: &str, program: &[u8]| -> (PathBuf, String) {
+        use std::io::Write as _;
+        let top = format!("mdm-ffmpeg-9.1-20261207-{build}");
+        let inside = format!("{top}/bin/{name}");
+        let (path, ext) = if cfg!(windows) {
+            let path = files.path().join(format!("{label}.zip"));
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            let stored = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file(inside, stored).unwrap();
+            zip.write_all(program).unwrap();
+            zip.finish().unwrap();
+            (path, "zip")
+        } else {
+            let mut tar = tar::Builder::new(Vec::new());
+            let mut head = tar::Header::new_gnu();
+            head.set_size(program.len() as u64);
+            head.set_mode(0o755);
+            tar.append_data(&mut head, inside, program).unwrap();
+            let mut xz = Vec::new();
+            lzma_rs::xz_compress(&mut &tar.into_inner().unwrap()[..], &mut xz).unwrap();
+            let path = files.path().join(format!("{label}.tar.xz"));
+            std::fs::write(&path, xz).unwrap();
+            (path, "tar.xz")
+        };
+        let sum = <sha2::Sha256 as sha2::Digest>::digest(std::fs::read(&path).unwrap());
+        let list = format!(
+            "mdm-ffmpeg-builds 1\nsequence 1\nown {} {} {VERSION} {} https://builds.example/{top}.{ext}\n",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            hex::encode(sum)
+        );
+        (path, list)
+    };
+    // One that starts (this program; a script where the archive is compressed), and one that can't.
+    let good = if cfg!(windows) {
+        archive("good", &std::fs::read(me).unwrap())
+    } else {
+        archive("good", b"#!/bin/sh\nexit 0\n")
+    };
+    let bad = archive("bad", b"");
+    // A tools folder with MDM's own copy, broken: an empty program can't start, as one whose
+    // library is missing can't.
+    let own_broken = || {
+        let tools = tempfile::tempdir().unwrap();
+        let folder = tools.path().join("ffmpeg").join(VERSION);
+        std::fs::create_dir_all(&folder).unwrap();
+        let exe = folder.join(&name);
+        std::fs::write(&exe, b"").unwrap();
+        let own = mdm_tools::Installed {
+            version: VERSION.into(),
+            exe: exe.clone(),
+        };
+        let current = tools.path().join("ffmpeg").join("current.json");
+        std::fs::write(current, serde_json::to_vec(&own).unwrap()).unwrap();
+        mdm_tools::use_tools_dir(Some(tools.path().to_owned()));
+        (tools, exe)
+    };
+    let installs = |p: &mdm_tools::video::Progress| {
+        log_of(p)
+            .iter()
+            .filter(|l| l.contains("installing it again"))
+            .count()
+    };
+    let len = |exe: &Path| std::fs::metadata(exe).unwrap().len();
+    let two = TwoStreams::new();
+
+    // Repaired: the video is joined.
+    ffmpeg::bring(Some(good.clone()));
+    let (tools, exe) = own_broken();
+    let (p, files_left, _) = two.download(me, &exe);
+    println!(
+        "repair_checks: MDM's own, broken: {:?}, {files_left:?}, ffmpeg {} bytes",
+        p.state,
+        len(&exe)
+    );
+    assert!(
+        matches!(&p.state, State::Done(f) if f.file_name().is_some_and(|n| n == "Talk.mp4")),
+        "repaired and joined: {:?}, {files_left:?}, {:?}",
+        p.state,
+        log_of(&p)
+    );
+    assert_eq!(files_left, ["Talk.mp4"], "nothing left apart");
+    assert_eq!(installs(&p), 1, "{:?}", log_of(&p));
+    assert!(p.ffmpeg.is_none(), "{:?}", p.ffmpeg);
+    assert!(
+        !tools.path().join("ffmpeg").join(".repair").exists(),
+        "the repair's folder goes"
+    );
+
+    // Broken again right after (a security program took it): said, not installed over and over.
+    std::fs::write(&exe, b"").unwrap();
+    let (p, files_left, kept) = two.download(me, &exe);
+    println!(
+        "repair_checks: broken again: {:?}, {files_left:?}",
+        p.failure()
+    );
+    assert!(matches!(p.state, State::Failed(_)), "{:?}", p.state);
+    assert!(
+        matches!(&p.ffmpeg, Some(FfmpegTrouble::Again(folder)) if Some(folder.as_path()) == exe.parent()),
+        "{:?}",
+        p.ffmpeg
+    );
+    assert_eq!(installs(&p), 0, "{:?}", log_of(&p));
+    assert_eq!(len(&exe), 0, "not installed a second time");
+    assert_eq!(kept, ["Talk.f137.mp4", "Talk.f140.m4a"], "kept for Resume");
+
+    // The new copy can't start either: installed once, then said.
+    ffmpeg::bring(Some(bad));
+    let (_tools, exe) = own_broken();
+    let (p, _, kept) = two.download(me, &exe);
+    println!("repair_checks: no better: {:?}", p.failure());
+    assert!(matches!(p.state, State::Failed(_)), "{:?}", p.state);
+    assert!(
+        matches!(p.ffmpeg, Some(FfmpegTrouble::Again(_))),
+        "{:?}",
+        p.ffmpeg
+    );
+    assert_eq!(installs(&p), 1, "{:?}", log_of(&p));
+    assert_eq!(kept, ["Talk.f137.mp4", "Talk.f140.m4a"], "kept for Resume");
+
+    // Several downloads fail at once: one repair, every video joined.
+    ffmpeg::bring(Some(good.clone()));
+    let (_tools, exe) = own_broken();
+    let ended: Vec<_> = std::thread::scope(|s| {
+        let runs: Vec<_> = (0..3)
+            .map(|_| s.spawn(|| two.download(me, &exe).0))
+            .collect();
+        runs.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let states: Vec<_> = ended.iter().map(|p| &p.state).collect();
+    println!("repair_checks: three at once: {states:?}");
+    assert!(
+        states.iter().all(|s| matches!(s, State::Done(_))),
+        "{states:?}"
+    );
+    assert_eq!(
+        ended.iter().map(installs).sum::<usize>(),
+        1,
+        "one repair for the three"
+    );
+
+    // The person's own choice, broken: left as it is, and so is MDM's own copy.
+    let (tools, own) = own_broken();
+    let mine = tempfile::tempdir().unwrap();
+    let chosen = mine.path().join(&name);
+    std::fs::write(&chosen, b"not a program").unwrap();
+    std::fs::write(
+        tools.path().join("programs.json"),
+        serde_json::json!({ "ffmpeg": { "version": "8.0", "exe": chosen } }).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        ffmpeg::installed(tools.path()).map(|i| i.exe),
+        Some(chosen.clone())
+    );
+    let (p, _, _) = two.download(me, &chosen);
+    println!("repair_checks: a chosen one: {:?}", p.failure());
+    assert!(matches!(p.state, State::Failed(_)), "{:?}", p.state);
+    assert!(p.ffmpeg.is_none() && installs(&p) == 0, "{:?}", log_of(&p));
+    assert_eq!(std::fs::read(&chosen).unwrap(), b"not a program");
+    assert_eq!(len(&own), 0);
+
+    ffmpeg::bring(None);
+    mdm_tools::use_tools_dir(None);
+    println!("repair_checks: ok");
+}
+
 /// A live stream's recording, stopped and saved (`VideoJob::save`): yt-dlp (the fake, `live`
 /// modes) records `Talk.mp4.part` as MPEG-TS through MDM's engine's look-up path (the page says
 /// `is_live`), MDM's ffmpeg (the fake, as `fake-ffmpeg`) makes it an MP4. What it records shows
@@ -2741,6 +3980,7 @@ fn recording_checks(me: &Path) {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let engine = || mdm_tools::streams::Engine {
         handle: rt.handle().clone(),
+        named_over_https: false,
         opts: mdm_engine::Options::default(),
     };
     const LIVE: &str = r#"{"id": "live", "title": "Live", "is_live": true, "ext": "mp4",
@@ -3587,6 +4827,7 @@ fn live_ends_checks(me: &Path) {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let engine = || mdm_tools::streams::Engine {
         handle: rt.handle().clone(),
+        named_over_https: false,
         opts: mdm_engine::Options::default(),
     };
     const LIVE: &str = r#"{"id": "live", "title": "Live", "is_live": true, "ext": "mp4",
@@ -4264,6 +5505,7 @@ fn long_name_checks(me: &Path) {
     let lab = rt.block_on(LabServer::start(Config::default())).unwrap();
     let engine = mdm_tools::streams::Engine {
         handle: rt.handle().clone(),
+        named_over_https: false,
         opts: mdm_engine::Options {
             max_connections: 2,
             retry_delay: Duration::from_millis(50),
@@ -4651,6 +5893,7 @@ fn bot_check_alone(me: &Path) {
         .unwrap();
     let engine = |connections: u32| mdm_tools::streams::Engine {
         handle: rt.handle().clone(),
+        named_over_https: false,
         opts: mdm_engine::Options {
             max_connections: connections,
             retry_delay: Duration::from_millis(50),
@@ -4677,8 +5920,9 @@ fn bot_check_checks(
         1 << 20,
         lab.url("/gen/1M/a.m4a?seed=2")
     );
-    let run_as = |video: String, cloudflare: bool| {
+    let run_with = |video: String, cloudflare: bool, mode: &str| {
         let (tools, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(out.path().join("mode.txt"), mode).unwrap();
         std::fs::write(
             tools.path().join("page.json"),
             format!(
@@ -4716,7 +5960,7 @@ fn bot_check_checks(
         };
         // The folder holds the video only, the engine's or yt-dlp's after a hand-over: no
         // empty part file, no pieces' folder left behind (the fake's own notes aside).
-        let notes = ["format.txt", "loaded.txt", "tries.txt"];
+        let notes = ["format.txt", "loaded.txt", "mode.txt", "tries.txt"];
         if let State::Done(file) = &p.state {
             let mut held: Vec<String> = std::fs::read_dir(out.path())
                 .unwrap()
@@ -4730,6 +5974,7 @@ fn bot_check_checks(
         }
         p
     };
+    let run_as = |video: String, cloudflare: bool| run_with(video, cloudflare, "");
     let run = |video: String| run_as(video, false);
     let hls = |playlist: &str| {
         format!(
@@ -4809,6 +6054,49 @@ fn bot_check_checks(
     }
     // Refused that way too: yt-dlp's.
     handed_over(&run(dash("refuse=403")), "pieces refused both ways");
+
+    // The same with a site rule whose sign-in is kept back from these http addresses (the page is
+    // https): every way is still tried, yt-dlp's last. It gets through: the video. Refused too:
+    // the failure names the rule's box. Failing for a reason of its own: that reason.
+    mdm_tools::proc::set_site_rules(&[mdm_ipc::siterules::SiteRule {
+        site: "127.0.0.1".into(),
+        headers: vec![("Cookie".into(), "rule=1".into())],
+        ..Default::default()
+    }]);
+    for (what, programs, refused) in [
+        (
+            "a playlist, a rule",
+            hls("/hls/720p/index.m3u8?refuse_programs=403"),
+            hls("/hls/720p/index.m3u8?refuse=403"),
+        ),
+        (
+            "pieces, a rule",
+            dash("refuse_programs=403"),
+            dash("refuse=403"),
+        ),
+    ] {
+        let p = run(programs);
+        assert!(
+            matches!(p.state, State::Done(_)),
+            "{what}: {:?}: {:?}",
+            p.state,
+            log_of(&p)
+        );
+        assert_eq!(p.helper.is_none(), browser_like, "{what}: {:?}", p.helper);
+        handed_over(&run(refused.clone()), what);
+        for (mode, names_the_box) in [("refused", true), ("full", false)] {
+            let p = run_with(refused.clone(), false, mode);
+            let State::Failed(e) = &p.state else {
+                panic!("{what}, {mode}: {:?}: {:?}", p.state, log_of(&p));
+            };
+            assert_eq!(
+                e.contains("Send Cookie and Authorization on to unprotected (http) addresses"),
+                names_the_box,
+                "{what}, {mode}: {e}"
+            );
+        }
+    }
+    mdm_tools::proc::set_site_rules(&[]);
 
     // The page itself behind Cloudflare's check: yt-dlp's look-up says to impersonate a
     // browser, and the page is looked up once more so; the log says so.
@@ -4946,37 +6234,52 @@ fn signed_in_checks(
     );
     assert!(runs.iter().all(|r| r.ends_with(" with")), "{runs:?}");
 
-    // The download's own look-up refused by YouTube's bot check with the cookies: made without
-    // them, and the rest of that video's download goes without them too.
-    let (p, runs, saved) = run("https://www.youtube.com/watch?v=botcheck000", "public");
-    let log = log_of(&p);
-    assert!(matches!(p.state, State::Done(_)), "{:?}: {log:?}", p.state);
-    assert!(saved.as_deref() == Some(&want[..]));
-    assert_eq!(runs, ["J with", "J without", "O without", "D without"]);
-    assert_eq!(
-        log.last().map(String::as_str),
-        Some("Downloaded without the browser's cookies"),
-        "{log:?}"
-    );
+    // The download's own look-up refused with the cookies, by YouTube's bot check or by "The page
+    // needs to be reloaded" (#2973): made without them, and the rest of that video's download goes
+    // without them too.
+    for refused in ["botcheck000", "reload00000"] {
+        let page = format!("https://www.youtube.com/watch?v={refused}");
+        let (p, runs, saved) = run(&page, "public");
+        let log = log_of(&p);
+        assert!(
+            matches!(p.state, State::Done(_)),
+            "{refused}: {:?}: {log:?}",
+            p.state
+        );
+        assert!(saved.as_deref() == Some(&want[..]), "{refused}");
+        assert_eq!(
+            runs,
+            ["J with", "J without", "O without", "D without"],
+            "{refused}"
+        );
+        assert_eq!(
+            log.last().map(String::as_str),
+            Some("Downloaded without the browser's cookies"),
+            "{refused}: {log:?}"
+        );
+    }
 
     // Another site: as before.
     let (p, runs, _) = run("https://video.example/talk", "public");
     assert!(matches!(&p.state, State::Failed(_)), "{:?}", p.state);
     assert!(runs.iter().all(|r| r.ends_with(" with")), "{runs:?}");
 
-    // The look-up itself refused by YouTube's bot check with the cookies: made once more without
+    // The look-up itself refused the same two ways with the cookies: made once more without
     // them, and said so.
     let tools = tempfile::tempdir().unwrap();
     let exe = fake_in(me, tools.path());
-    let bot = "https://www.youtube.com/watch?v=botcheck000";
-    let (args, _file) = browser.args(bot).unwrap();
-    let ours: Vec<String> = ["-J".to_owned()].into_iter().chain(args).collect();
-    let out = mdm_tools::proc::look_up(&exe, &ours, bot, Duration::from_secs(30)).unwrap();
-    assert!(out.without_cookies, "the second look-up, without them");
-    assert!(matches!(
-        look_up(&exe, bot, &browser).unwrap(),
-        Looked::Video(_)
-    ));
+    for refused in ["botcheck000", "reload00000"] {
+        let page = format!("https://www.youtube.com/watch?v={refused}");
+        let (args, _file) = browser.args(&page).unwrap();
+        let ours: Vec<String> = ["-J".to_owned()].into_iter().chain(args).collect();
+        let out = mdm_tools::proc::look_up(&exe, &ours, &page, Duration::from_secs(30))
+            .unwrap_or_else(|e| panic!("{refused}: {e}"));
+        assert!(out.without_cookies, "{refused}: a second look-up");
+        assert!(matches!(
+            look_up(&exe, &page, &browser).unwrap(),
+            Looked::Video(_)
+        ));
+    }
     // A members' video: refused for want of the sign-in, so not made again without it.
     let members = "https://www.youtube.com/watch?v=members0000";
     std::fs::remove_file(tools.path().join("cookies.log")).unwrap();
@@ -5072,6 +6375,7 @@ fn live_checks(me: &Path) {
         &Subs::default(),
         Some(mdm_tools::streams::Engine {
             handle: rt.handle().clone(),
+            named_over_https: false,
             opts: Default::default(),
         }),
     )

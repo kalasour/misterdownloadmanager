@@ -15,6 +15,8 @@ mod h264;
 pub mod httpproxy;
 /// A fake Hugging Face and GitHub API (#1772).
 pub mod hub;
+/// A fake itch.io (#2730).
+pub mod itch;
 pub mod lulustream;
 pub mod mediafire;
 mod pages;

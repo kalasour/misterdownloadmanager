@@ -111,6 +111,29 @@ class SeoCheckTest(unittest.TestCase):
         self.site.listed.append("/404.html")
         self.assertIn("sitemap lists only built, indexable pages", self.failed())
 
+    def test_unreadable_sitemap_is_reported_by_name(self) -> None:
+        check = "sitemaps: readable, each address on the site, dates valid"
+        for name in ("sitemap.xml", "sitemap-en.xml"):
+            with self.subTest(name=name):
+                out = self.site.write()
+                (out / name).write_text("<unfinished>", "utf-8")
+                report = seo_check.audit(out, SITE)
+                self.assertIn(check, report.failed())
+                self.assertIn(name, report.failures[check][0])
+
+    def test_bad_sitemap_does_not_hide_the_next_language(self) -> None:
+        out = self.site.write()
+        index = out / "sitemap.xml"
+        first = f"<sitemap><loc>{SITE}/broken.xml</loc></sitemap>"
+        index.write_text(index.read_text("utf-8").replace("<sitemap>", first + "<sitemap>"), "utf-8")
+        for body in ("<unfinished>", "<html/>"):
+            with self.subTest(body=body):
+                (out / "broken.xml").write_text(body, "utf-8")
+                urls, problems = seo_check.read_sitemaps(out, SITE)
+                self.assertCountEqual(urls, self.site.listed)
+                self.assertEqual(len(problems), 1)
+                self.assertIn("broken.xml", problems[0])
+
     def test_invalid_dates_are_reported_in_sitemaps_and_structured_data(self) -> None:
         for date in ("2025-02-29", "2026-04-31", "2026-01-01T25:00:00Z", "2026-01-01T12:00+01:60"):
             with self.subTest(date=date):
@@ -177,6 +200,32 @@ class SeoCheckTest(unittest.TestCase):
         report = seo_check.audit(self.site.write(), SITE)
         self.assertEqual(report.failed(), [])
         self.assertIn("internal links: the #anchor exists", report.failures)
+
+    def test_alternates_must_be_indexable_pages_on_this_site(self) -> None:
+        for link in (SITE + ".example.org/help/", SITE + "/social.png", SITE + "/404.html"):
+            with self.subTest(link=link):
+                tags = (f'<link rel="alternate" hreflang="en" href="{SITE}/help/">'
+                        f'<link rel="alternate" hreflang="x-default" href="{SITE}/help/">'
+                        f'<link rel="alternate" hreflang="de" href="{link}">')
+                self.site.pages["/help/"] = page("/help/").replace("</head>", tags + "</head>")
+                self.assertIn("hreflang: every alternate is a page", self.failed())
+
+    def test_default_alternate_cannot_stand_in_for_the_pages_own_language(self) -> None:
+        tags = f'<link rel="alternate" hreflang="x-default" href="{SITE}/help/">'
+        self.site.pages["/help/"] = page("/help/").replace("</head>", tags + "</head>")
+        self.assertIn("hreflang: x-default and itself", self.failed())
+
+    def test_alternate_uses_the_language_tag_not_just_the_folder(self) -> None:
+        path = "/pt/help/"
+        tags = (f'<link rel="alternate" hreflang="pt-PT" href="{SITE}{path}">'
+                f'<link rel="alternate" hreflang="x-default" href="{SITE}/help/">')
+        self.site.pages[path] = page(path).replace("</head>", tags + "</head>")
+        self.site.listed.append(path)
+        self.assertEqual(self.failed(), [])
+
+    def test_open_graph_image_host_must_match_the_site(self) -> None:
+        self.site.pages["/help/"] = page("/help/").replace(SITE + "/social.png", SITE + ".example.org/social.png")
+        self.assertIn("Open Graph image is a built file", self.failed())
 
     def test_image_without_alt(self) -> None:
         self.site.pages["/help/"] = page("/help/", body='<img src="/social.png">')

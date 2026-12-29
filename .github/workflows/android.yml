@@ -108,7 +108,7 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
 
@@ -166,7 +166,8 @@ jobs:
           if-no-files-found: warn
 
   # The Android side's own tests, on this system (the `android-core` feature): the notifications'
-  # thread with no frames drawn, the links shared to the app, the Play edition's refusals. And the
+  # thread with no frames drawn, the links shared to the app, the Play edition's refusals, the
+  # browser's side of the app (a module only this feature builds has to be named here). And the
   # lab server the emulators download from, built here once for the emulator jobs below.
   host:
     name: Android core tests and lab server
@@ -184,9 +185,7 @@ jobs:
       - name: Linux libraries
         timeout-minutes: 20
         run: |
-          echo 'Acquire::Retries "3"; Acquire::http::Timeout "30"; Acquire::https::Timeout "30";' | sudo tee /etc/apt/apt.conf.d/80-mdm-ci >/dev/null
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
+          bash tools/ci/apt-install.sh libgtk-3-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev cmake libclang-dev
 
       - name: Rust
@@ -215,7 +214,7 @@ jobs:
           prefix: android-host/
 
       - name: Android core tests
-        run: "cargo test -p mdm-app --features android-core --lib -- android:: edition::"
+        run: "cargo test -p mdm-app --features android-core --lib -- android:: edition:: phonebrowser::"
 
       - name: Lab server
         run: cargo build -p mdm-labserver
@@ -263,7 +262,7 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
 
@@ -275,10 +274,11 @@ jobs:
 
       # The Play release notes built from CHANGELOG.md (release-meta.mjs): Play's limit, whole
       # entries only, nothing the Play edition doesn't do (#2552); the coming release's entries
-      # read from changes/ as tools/release/changelog.py reads them (changelog-cases.json).
-      - name: Play release notes
+      # read from changes/ as tools/release/changelog.py reads them (changelog-cases.json). And
+      # the GitHub release's Android files (attach-release.mjs): their names and SHA256SUMS.
+      - name: Play release notes, release files
         if: matrix.edition == 'full'
-        run: node --test tools/android/release-meta.test.mjs
+        run: node --test tools/android/release-meta.test.mjs tools/android/attach-release.test.mjs
 
       - name: Rust for Android
         run: |
@@ -299,10 +299,7 @@ jobs:
       # CMake and libclang for BoringSSL, built from source for Android.
       - name: Linux packages
         timeout-minutes: 20
-        run: |
-          echo 'Acquire::Retries "3"; Acquire::http::Timeout "30"; Acquire::https::Timeout "30";' | sudo tee /etc/apt/apt.conf.d/80-mdm-ci >/dev/null
-          sudo apt-get update
-          sudo apt-get install -y cmake libclang-dev
+        run: bash tools/ci/apt-install.sh cmake libclang-dev
 
       - id: cargo-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -439,10 +436,7 @@ jobs:
       # ffprobe, for the smoke test's look at the video it downloads.
       - name: ffprobe
         timeout-minutes: 20
-        run: |
-          echo 'Acquire::Retries "3"; Acquire::http::Timeout "30"; Acquire::https::Timeout "30";' | sudo tee /etc/apt/apt.conf.d/80-mdm-ci >/dev/null
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+        run: bash tools/ci/apt-install.sh --no-install-recommends ffmpeg
 
       - name: Lab server
         run: |
@@ -565,7 +559,7 @@ jobs:
           if-no-files-found: warn
 
   # The release pipeline the maintainer signs with (android/RELEASING.md), run here without the
-  # key: the Play edition's AAB and the full edition's APKs, unsigned, through the same script
+  # key: the Play edition's AAB and the full edition's APK, unsigned, through the same script
   # (tools/android/build-android.mjs release --unsigned), then checked as the stores read them
   # (tools/android/verify-release.mjs: bundletool validate, API 36, no REQUEST_INSTALL_PACKAGES,
   # no locked orientation, no updater in the Play edition). The signing key never comes here: no
@@ -576,7 +570,8 @@ jobs:
   # emulator's ABI only, and its libmdm.so is the `apk` job's (`--native`): the same cargo-ndk
   # build (crates/android, each edition's features, the android-ci profile, x86_64, API 26) that
   # job's Gradle run made for the debug APKs, so it is compiled once. Everything after it (the
-  # Gradle release runs, the AAB, the APKs, their checks) is as before.
+  # Gradle release runs, the AAB, the APK, their checks) is as before. (Main's APK is the
+  # universal one a release publishes; a pull request's, for x86_64 alone, is named for it.)
   release:
     name: Release build (unsigned)
     needs: [plan, apk]
@@ -598,7 +593,7 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
 
@@ -618,10 +613,7 @@ jobs:
       - name: Linux packages
         if: env.NATIVE == ''
         timeout-minutes: 20
-        run: |
-          echo 'Acquire::Retries "3"; Acquire::http::Timeout "30"; Acquire::https::Timeout "30";' | sudo tee /etc/apt/apt.conf.d/80-mdm-ci >/dev/null
-          sudo apt-get update
-          sudo apt-get install -y cmake libclang-dev
+        run: bash tools/ci/apt-install.sh cmake libclang-dev
 
       # MDM's own ffmpeg for each ABI built (cached by its recipe; built when it changed).
       - uses: ./.github/actions/ffmpeg-android

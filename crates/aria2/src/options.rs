@@ -1,9 +1,9 @@
 //! aria2's options as its RPC methods take them (a struct of option names and values, each a
 //! string; `header` may be an array), read into what MDM does with them. The names are aria2's
 //! documented ones (its manual's "Input File" list, and the global options
-//! `aria2.changeGlobalOption` lists); a name aria2 wouldn't take there is refused, one it takes
-//! that MDM has no use for is accepted and ignored. No option runs anything: aria2's
-//! `on-download-*` commands are never run (accepted and ignored).
+//! `aria2.changeGlobalOption` lists). One MDM has no use for is accepted and ignored; so is any
+//! other name in an add (aria2 1.37.0 adds the download too), while a change refuses it. No option
+//! runs anything: aria2's `on-download-*` commands are never run (accepted and ignored).
 
 use std::path::PathBuf;
 
@@ -377,7 +377,7 @@ pub fn read_add(opts: Option<&Value>) -> Result<AddOptions, String> {
     };
     for (name, v) in map {
         if !INPUT.contains(&name.as_str()) {
-            return Err(format!("{name}: not an option of a download"));
+            continue;
         }
         if name == "header" {
             let lines = match v {
@@ -578,11 +578,24 @@ mod tests {
     }
 
     #[test]
+    fn an_add_ignores_a_name_it_doesnt_list() {
+        let o = read_add(Some(&json!({
+            "check-certificate": "false",
+            "max-concurrent-downloads": "2",
+            "no-such-option": {"nested": 1},
+            "on-download-complete": "/bin/sh",
+            "out": "a.zip",
+        })));
+        let only_out = AddOptions {
+            out: Some("a.zip".to_owned()),
+            ..AddOptions::default()
+        };
+        assert_eq!(o, Ok(only_out));
+    }
+
+    #[test]
     fn an_add_refuses_what_aria2_wouldnt_take() {
         for bad in [
-            json!({"no-such-option": "1"}),
-            json!({"max-concurrent-downloads": "2"}),
-            json!({"on-download-complete": "/bin/sh"}),
             json!({"dir": "relative/folder"}),
             json!({"split": "0"}),
             json!({"split": "1000"}),
@@ -631,5 +644,6 @@ mod tests {
         assert_eq!(g.max_concurrent, Some(3));
         assert!(read_change(&json!({"out": "x"}), true).is_err());
         assert!(read_change(&json!({"rpc-secret": "x"}), true).is_err());
+        assert!(read_change(&json!({"no-such-option": "x"}), true).is_err());
     }
 }

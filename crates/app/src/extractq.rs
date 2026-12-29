@@ -93,6 +93,28 @@ pub struct Extracts {
     to_vault: Vec<String>,
 }
 
+/// Archives extracted and then removed this session (to the Recycle Bin, or in place), with the
+/// folder their files went to: Open on such an archive opens that folder (#3391).
+static GONE_TO: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());
+
+pub(crate) fn remember_gone(files: &[PathBuf], folder: &Path) {
+    let mut gone = GONE_TO.lock().unwrap_or_else(|e| e.into_inner());
+    for f in files {
+        gone.push((f.clone(), folder.to_path_buf()));
+    }
+}
+
+/// Where the files of `archive` went, when it was extracted and then removed this session.
+pub fn extracted_to(archive: &Path) -> Option<PathBuf> {
+    GONE_TO
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .rev()
+        .find(|(a, _)| a == archive)
+        .map(|(_, folder)| folder.clone())
+}
+
 /// Is this file name an archive's (or one volume of one)? By name only: the first bytes decide
 /// once it is extracted.
 pub fn archive_name(name: &str) -> bool {
@@ -423,6 +445,9 @@ impl Extracts {
                 ),
             );
         }
+        if trashed == Some(true) || report.in_place {
+            remember_gone(&job.files, &report.folder);
+        }
         if let Some(gone) = trashed {
             let text = match (gone, cfg!(windows)) {
                 // i18n: in a download's log: the downloaded archive, after it was extracted
@@ -607,7 +632,7 @@ fn failed(name: &str, e: &Error) -> String {
         // i18n: in a download's log: {name} is the archive's file name, {why} the reason
         crate::i18n::t("Couldn't extract {name}: {why}"),
         &[
-            ("name", &crate::i18n::isolate(name)),
+            ("name", &crate::i18n::file_name(name)),
             ("why", &reason(name, e)),
         ],
     )
@@ -678,6 +703,9 @@ pub(crate) fn reason(name: &str, e: &Error) -> String {
         Error::Unsupported => crate::i18n::t("it is not an archive MDM extracts").to_owned(),
         // i18n: why an archive wasn't extracted (after "Couldn't extract {name}: ")
         Error::Cancelled => crate::i18n::t("it was stopped").to_owned(),
+        // 7-Zip couldn't open the archive, another program having it: the system's own words, no
+        // error of the disk (#3448).
+        Error::Io(e) if e.kind() == std::io::ErrorKind::Other => e.to_string(),
         Error::Io(e) => crate::errors::describe(&mdm_engine::Error::Io(Arc::new(
             std::io::Error::new(e.kind(), e.to_string()),
         ))),
@@ -786,7 +814,7 @@ impl ToolDialog {
                     crate::i18n::t(
                         "{name} is a 7z or RAR archive. MDM extracts those with 7-Zip, which isn't installed.",
                     ),
-                    &[("name", &crate::i18n::isolate(&self.name))],
+                    &[("name", &crate::i18n::file_name(&self.name))],
                 );
                 winui::paragraph(
                     &p,
@@ -910,7 +938,7 @@ impl PasswordDialog {
                         // i18n: in Archive password: {name} is the archive's file name
                         crate::i18n::t("{name} is protected by a password:")
                     },
-                    &[("name", &crate::i18n::isolate(&name))],
+                    &[("name", &crate::i18n::file_name(&name))],
                 );
                 winui::fit(
                     ui,
@@ -1013,7 +1041,7 @@ impl ToolDialog {
             crate::i18n::t(
                 "{name} is a 7z or RAR archive. MDM extracts those with 7-Zip, which isn't installed.",
             ),
-            &[("name", &crate::i18n::isolate(&self.name))],
+            &[("name", &crate::i18n::file_name(&self.name))],
         );
         // (cfg: a desktop's MDM_PHONE preview keeps Get 7-Zip, which opens its site.)
         let desktop = !cfg!(target_os = "android");
@@ -1070,7 +1098,7 @@ impl PasswordDialog {
             } else {
                 crate::i18n::t("{name} is protected by a password:")
             },
-            &[("name", &crate::i18n::isolate(&name))],
+            &[("name", &crate::i18n::file_name(&name))],
         );
         let ink = if self.wrong { t.error } else { t.on_surface };
         let has = !self.password.is_empty();
@@ -1313,6 +1341,15 @@ mod tests {
         let manual = q.queue.pop_front().unwrap();
         q.finish(manual, Err(Error::NoTool), None, &mut items);
         assert!(q.needs_7zip.unwrap().dont_show.is_none());
+    }
+
+    /// #3391: an archive extracted and removed opens as the folder its files went to.
+    #[test]
+    fn an_archive_removed_after_extracting_opens_its_folder() {
+        let archive = PathBuf::from("dl").join("gone-3391.zip");
+        assert_eq!(extracted_to(&archive), None);
+        remember_gone(std::slice::from_ref(&archive), Path::new("dl/gone-3391"));
+        assert_eq!(extracted_to(&archive), Some(PathBuf::from("dl/gone-3391")));
     }
 
     /// #3389: an archive downloaded again to the path of one extracted (and deleted) before is

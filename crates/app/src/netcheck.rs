@@ -1399,8 +1399,9 @@ impl Notice {
                 let bold = winui::tahoma_bold();
                 let lines = winui::wrap_lines_font(&p, bold.clone(), headline, right - o.x - 14.0);
                 let mut y = 24.0;
-                for line in &lines {
-                    winui::text_font(&p, bold.clone(), o.x + 14.0, o.y + y, line, winui::TEXT());
+                let pens = winui::line_pens(&p, &bold, headline, &lines, o.x + 14.0);
+                for (line, x) in lines.iter().zip(pens) {
+                    winui::text_font(&p, bold.clone(), x, o.y + y, line, winui::TEXT());
                     y += 15.0;
                 }
                 winui::readable(

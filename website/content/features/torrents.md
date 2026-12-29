@@ -34,7 +34,9 @@ fingerprint, so a peer can't slip in altered data.
 and folder, `Downloads\Torrents` by default.
 
 Double-click a torrent for its progress window. Its tabs show each file, the peers you get it
-from, the trackers, a map of the pieces, and the share ratio.
+from, the trackers, a map of the pieces, and the share ratio. The version after 0.6.1 adds a
+**Seeds** column to the list (hidden by default) and each peer's country, looked up on your
+computer.
 
 ## Sharing is your choice
 
@@ -66,7 +68,7 @@ You can also list your own trackers under **Tasks → Torrent settings... → Ow
 `https`, or `udp`). Every new public torrent asks them after its own trackers, private torrents never
 get them, and `torrent-get` uses the same list.
 
-<!-- slot torrents/F12: shot torrent-settings.webp, light and dark (Tasks → Torrent settings). Alt: "Torrent settings: sharing, incoming connections, finding peers, an upload limit, and the public list of trackers" -->
+<!-- slot torrents/F12: shot torrent-settings.webp, light and dark (Tasks → Torrent settings, its Sharing tab). Alt: "Torrent settings on its Sharing tab: keep sharing finished torrents, when sharing stops, pausing on metered connections, and the upload limits" -->
 
 ## More control in version 0.5.0
 
@@ -84,6 +86,16 @@ get them, and `torrent-get` uses the same list.
   system can't write safely, and marks the files as downloaded from the internet.
 - [RSS feeds](/features/rss.html) that add new torrents by rule, and torrents sent to a
   [debrid account](/features/debrid.html) instead of to peers.
+
+<!--@coming 0.6.2-->
+
+## A folder that feeds MDM
+
+Choose a folder under **Tasks → Torrent settings...** and each `.torrent` file saved there is added
+by itself, once, also while MDM's window is hidden: ask first with **Add torrent**, or start
+straight away. **Watched folder...** says where its torrents are saved, whether they start or wait,
+and what becomes of the `.torrent` file: it stays, is renamed, or goes to the Recycle Bin
+([how it works](/help/torrent-settings.html#watch-folder)).
 
 <!--@coming 0.6.0-->
 

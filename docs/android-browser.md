@@ -51,6 +51,37 @@ name, and keep going in the background. **Show** in the message that follows ope
 When a page plays a video, a **Video found** button appears over it: tap it for MDM's
 **Download video** window, to choose its quality.
 
+## Click'n'Load
+
+Many link sites have a **Click'n'Load** button that sends all their links to a download manager at
+once. MDM's browser can take them, on the phone alone, with no computer in between. It comes in
+the version after 0.6.1.
+
+Turn on **Settings → Link grabber → Accept Click'n'Load in MDM's browser** (off by default), then
+open the site in MDM's browser and tap its button. A page that was open already must be reloaded
+first.
+
+- **The first time a site sends links, MDM asks**, and names the site: **Allow** (from now on its
+  links go straight to Link grabber), **Block** (they never do) or **Not now** (these links are
+  dropped, and MDM asks again next time). A site opened in a private tab is asked about every
+  time, and the answer isn't kept.
+- **Nothing is downloaded by itself.** The links open in Link grabber, in the site's package and
+  with its archive password. Tick what you want, then tap **Start** or **Add to queue**. Until
+  then no request leaves for them. Closing Link grabber goes back to the page.
+- **The same limits as on the computer**: 500 links and 256 KB at a time, 10 times a minute for
+  one site; links to the phone itself or to your own network are left out. A site brings MDM in
+  front once a minute at most: after that a message says its links wait in Link grabber, with
+  **Show**.
+- **Only in MDM's own browser.** Android stops an app soon after you leave it, so a button in
+  another browser would find MDM asleep. MDM opens no port on your phone.
+- **MDM doesn't say it is JDownloader.** Some sites check for that program before they show their
+  button or send their links, and say it isn't installed. MDM doesn't answer that check, on a
+  phone or on a computer: use the site's plain links there.
+- The Google Play version of MDM doesn't have Click'n'Load.
+- It needs an up-to-date **Android System WebView**; most phones update it by themselves.
+
+## YouTube and the Google Play version
+
 The Google Play version of MDM doesn't download from YouTube: on YouTube its browser shows no
 video button and offers no download.
 
@@ -62,14 +93,36 @@ remembers it, and the shield is struck out there). To turn blocking off everywhe
 browser's **Settings** and switch off **Block ads and trackers**.
 
 MDM blocks with the EasyList and EasyPrivacy lists (easylist.to), downloaded the first time the
-browser opens and brought up to date every four days; **Update block lists** in Settings does it
-now. The blocker is Brave's adblock-rust. It also hides the empty boxes ads leave in a page.
+browser opens and brought up to date every four days, while blocking is on; **Update block lists**
+in Settings does it now. The blocker is Brave's adblock-rust. It also hides the empty boxes ads
+leave in a page.
+
+## If pages stay black
+
+On some phones a page loads and its place on the screen stays black. MDM looks for that by itself:
+when a page stays black for about five seconds although it says it isn't a black page, MDM draws
+it without the phone's graphics chip. If the page then shows, the chip gets it back once, in case the
+page was only late: on a phone with the fault it turns black again for about three seconds. Then MDM
+keeps drawing pages without the chip on your phone and tells you. After an update of Android or Android System WebView it tries the
+graphics chip again.
+
+You can also choose it yourself: the browser's **Settings**, **Draw pages without the graphics
+chip**. Pages are slower that way, and a video inside a page shows only in full screen. If you turn
+off what MDM turned on, it stays off until the next update of Android or WebView.
+
+If MDM itself stopped responding on such a page, wait about ten seconds, then close it and open it
+again: where the phone's drawing was what hung, MDM has noted that by then and draws the next page
+without the chip.
+
+This was built from people's reports, not tried on one of the phones that have it. It comes in the version after 0.6.1. If your pages still stay black with the switch on,
+[say so here](https://github.com/anefzaoui/misterdownloadmanager/issues/2736).
 
 ## Settings
 
 Open them from the browser's menu, or from MDM's **Settings → Browser**:
 
 - **Block ads and trackers**, and **Update block lists**;
+- **Draw pages without the graphics chip**, for [pages that stay black](#if-pages-stay-black);
 - **Search engine**: Google, DuckDuckGo, Startpage, Brave Search, Mojeek, Qwant, Ecosia or Bing;
 - **Home page**: the search engine's page, or an address of your own;
 - **Clear history**, and **Clear cookies and site data** (signs you out of sites).

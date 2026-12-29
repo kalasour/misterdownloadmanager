@@ -75,6 +75,9 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
     private lateinit var progress: ProgressBar
     private lateinit var progressGate: LoaderGate
     private lateinit var pageHolder: FrameLayout
+
+    /** The spinner over the page's area while there is no page yet: WebView starting, or the tab's first page on its way. */
+    private var cover: View? = null
     private lateinit var errorView: LinearLayout
     private lateinit var errorText: TextView
     private lateinit var chip: TextView
@@ -108,6 +111,18 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
     private var pullArmed = false
     /** What's over the page (the tab switcher, the history, the settings), the top one last. */
     private val overlays = ArrayList<View>()
+
+    /** The overlay closed last, until its way out is over ([closeOverlay]). */
+    private var leaving: View? = null
+
+    /** Opened for its settings alone, no page shown yet ([BrowserOpening.Page.NONE]): none is made for them. */
+    private var pageless = false
+
+    /**
+     * The settings were asked for by MDM's screen (Settings → Browser), not from the browser's
+     * menu: Back from them goes back there, the way the screen came, page or no page under them.
+     */
+    private var backToApp = false
     private var fullView: View? = null
     private var fullDone: WebChromeClient.CustomViewCallback? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -158,10 +173,15 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
         Browser.onChange = onChange
         if (BrowserTabs.all().isEmpty()) restoreTabs()
         val asked = intent.getStringExtra(Browser.EXTRA_URL)
-        when {
-            asked != null -> openTab(asked, false, null).also { show(it) }
-            BrowserTabs.current != null -> show(BrowserTabs.current!!)
-            else -> show(openTab(Browser.home, false, null))
+        val current = BrowserTabs.current
+        val own = intent.getStringExtra(Browser.EXTRA_SHOW)
+        backToApp = own != null && asked == null
+        when (BrowserOpening.page(asked, own, current != null, current?.web != null)) {
+            BrowserOpening.Page.ASKED -> openTab(asked!!, false, null).also { show(it) }
+            BrowserOpening.Page.CURRENT -> show(current!!)
+            BrowserOpening.Page.HOME -> show(openTab(Browser.home, false, null))
+            // Its settings alone (Settings → Browser): no page under them (BrowserOpening).
+            BrowserOpening.Page.NONE -> pageless = true
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = back()
@@ -216,7 +236,16 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.getStringExtra(Browser.EXTRA_URL)?.let { show(openTab(it, false, null)) }
+        val url = intent.getStringExtra(Browser.EXTRA_URL)
+        // The browser itself asked for (a link, its tab): Back from the settings now goes to its page.
+        if (url != null || intent.getStringExtra(Browser.EXTRA_SHOW) == null) backToApp = false
+        if (url != null) {
+            show(openTab(url, false, null))
+        } else if (pageless && intent.getStringExtra(Browser.EXTRA_SHOW) == null) {
+            // The browser itself asked for over its settings opened alone: its page now, under
+            // them, as when the settings are opened from the browser.
+            show(BrowserTabs.current ?: openTab(Browser.home, false, null))
+        }
         showAsked(intent)
     }
 
@@ -226,7 +255,11 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
         // (Android hands the change to onConfigurationChanged).
         Browser.loadTexts()
         if (delegate.localNightMode != Browser.nightMode) delegate.localNightMode = Browser.nightMode
-        BrowserTabs.current?.web?.onResume()
+        inFront = true
+        BrowserTabs.current?.let { t ->
+            t.web?.onResume()
+            if (::root.isInitialized) lookAgain(t)
+        }
         // Back from Download video (opened here): what it added, with View.
         if (::snack.isInitialized) {
             BrowserNative.nativeNotice()?.let { snackbar(it, tr("View")) { toApp("downloads") } }
@@ -234,6 +267,8 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
     }
 
     override fun onPause() {
+        inFront = false
+        stopLooking()
         BrowserTabs.current?.web?.onPause()
         saveTabs()
         super.onPause()
@@ -264,7 +299,10 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
         k = Tokens(this)
         overlays.clear()
         build()
-        current?.let { show(it) }
+        // The settings MDM's screen asked for stay, drawn again in the new look (still over no
+        // page when they were opened alone).
+        if (!pageless) current?.let { show(it) }
+        if (backToApp) settingsPage()
     }
 
     // ---- the screen ----
@@ -282,7 +320,12 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
             nav = navBar(rail = true)
             root.addView(LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                addView(nav, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                // Its five pages need more height than a small phone on its side has: it scrolls.
+                addView(ScrollView(context).apply {
+                    setBackgroundColor(k.sheet)
+                    isVerticalScrollBarEnabled = false
+                    addView(nav, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 addView(column, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
             }, k.frameMatch())
         } else {
@@ -543,9 +586,9 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
     }
 
     /**
-     * MDM's bottom bar (phone.rs's nav_bar, its look): Downloads, Browser (chosen), Queues,
-     * Settings; `rail`: the same stacked from the top on a rail (phonekit's nav_rail), as wide as
-     * its widest label (80 to 128 dp), each label on up to two lines.
+     * MDM's bottom bar (phone.rs's nav_bar, its look and its pages): Downloads, Home, Browser
+     * (chosen), Queues, Settings; `rail`: the same stacked from the top on a rail (phonekit's
+     * nav_rail), as wide as its widest label (80 to 128 dp), each label on up to two lines.
      */
     private fun navBar(rail: Boolean): LinearLayout = LinearLayout(this).apply {
         orientation = if (rail) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
@@ -553,6 +596,7 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
         if (rail) setPadding(0, k.dp(12), 0, 0) else minimumHeight = k.dp(80)
         val dests = listOf(
             Triple(Glyph.Kind.DOWNLOAD, tr("Downloads"), "downloads"),
+            Triple(Glyph.Kind.HOME, tr("Home"), "home"),
             Triple(Glyph.Kind.GLOBE, tr("Browser"), null),
             Triple(Glyph.Kind.QUEUES, tr("Queues"), "queues"),
             Triple(Glyph.Kind.SLIDERS, tr("Settings"), "settings"),
@@ -585,7 +629,14 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
             cell.addView(k.label(label, 12f, ink, bold = true).apply {
                 gravity = Gravity.CENTER
                 textAlignment = View.TEXT_ALIGNMENT_CENTER
-                if (rail) maxLines = 2 else setSingleLine()
+                maxLines = 2
+                // In the bar, as the app's own (phonekit's nav_bar): a label wider than its fifth
+                // of the bar gets smaller, down to its size at the usual font size, then two lines.
+                if (!rail) {
+                    val room = resources.displayMetrics.widthPixels / dests.size - k.dp(8)
+                    val wide = paint.measureText(label)
+                    if (wide > room) setTextSize(TypedValue.COMPLEX_UNIT_PX, maxOf(textSize * room / wide, minOf(textSize, k.dp(12).toFloat())))
+                }
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 setPadding(k.dp(2), k.dp(4), k.dp(2), 0)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -755,18 +806,140 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
                 old.web?.onPause()
             }
         }
+        stopLooking()
         BrowserTabs.select(t)
         t.screen = this
+        pageless = false
         pageHolder.removeAllViews()
+        cover = null
+        if (!BrowserStart.ready) {
+            // WebView hasn't started in this process yet: its start never runs inside this
+            // screen's onCreate or a tap (#3532, #3266). The screen draws first, a spinner where
+            // the page goes, and the page is made once WebView has started (BrowserStart).
+            coverPage()
+            tabChanged(t)
+            afterFrame {
+                BrowserStart.whenReady(this) {
+                    if (!isDestroyed && BrowserTabs.current === t && t.screen === this && t.web == null) show(t)
+                }
+            }
+            return
+        }
         val w = t.view(this)
         (w.parent as? ViewGroup)?.removeView(w)
         pageHolder.addView(w, k.frameMatch())
+        if (!t.painted) coverPage()
         w.setOnScrollChangeListener { _, _, y, _, oldY -> pageScrolled(w, y - oldY, y) }
         w.setOnTouchListener { v, e -> pulled(v as WebView, e); false }
         if (barsHidden) barsShown(true, animate = false)
         w.onResume()
         if (t.url.isEmpty() && t.private) privateIntro()
         tabChanged(t)
+        lookAgain(t)
+    }
+
+    // ---- a page the phone leaves black (#2736) ----
+
+    private var look: PageLook<PagePlace>? = null
+
+    /** [look]'s page is drawn without the graphics chip for a try, or because it alone needed it. */
+    private var tried: PageView? = null
+    private var inFront = false
+
+    private fun stopLooking() {
+        look?.stop()
+        look = null
+        // A page tried, or one that needed it once: the next is drawn as the phone's are.
+        tried?.software(Browser.softwareDrawing)
+        tried = null
+    }
+
+    override fun pageStarted(tab: BrowserTab) {
+        if (tab !== BrowserTabs.current || tab.screen !== this) return
+        stopLooking()
+        val w = tab.web as? PageView ?: return
+        if (!Browser.looksAtPages || !inFront) return
+        lateinit var mine: PageLook<PagePlace>
+        mine = PageLooks.watch(window, w, tab.givenBack, { placeOf(tab, w) }) { v ->
+            if (v == PageLook.Verdict.AGAIN) tab.givenBack = true
+            decided(mine, w, v)
+        }
+        look = mine
+    }
+
+    override fun pageShown(tab: BrowserTab) {
+        if (tab === BrowserTabs.current && tab.screen === this) look?.shown()
+    }
+
+    /** `t` back on the screen: its page is looked at once more. */
+    private fun lookAgain(t: BrowserTab) {
+        if (t.url.isEmpty()) return
+        pageStarted(t)
+        if (t.painted) pageShown(t)
+    }
+
+    /** What lay over the page (the tabs, the settings, a full screen video) is gone: on with its look, or a new one. */
+    private fun uncovered() {
+        if (overlays.isNotEmpty() || fullView != null) return
+        val l = look
+        if (l != null && !l.isOver) l.uncovered()
+        // A page that needed the try stays as it is.
+        else if (tried == null) BrowserTabs.current?.let { lookAgain(it) }
+    }
+
+    /** Where `w`'s page is in the window, and what of MDM's own lies over it; null while it isn't what the person sees. */
+    private fun placeOf(t: BrowserTab, w: WebView): PagePlace? {
+        if (t !== BrowserTabs.current || w.parent !== pageHolder || cover != null || t.error != null) return null
+        // An overlay on its way out is drawn until it is gone.
+        if (overlays.isNotEmpty() || leaving?.parent != null || fullView != null || w.width < k.dp(48) || w.height < k.dp(48)) return null
+        fun rect(v: View) = IntArray(2).let { at ->
+            v.getLocationInWindow(at)
+            android.graphics.Rect(at[0], at[1], at[0] + v.width, at[1] + v.height)
+        }
+        val shadow = k.dp(12)
+        val over = listOf(chip, snack, pull).filter { it.visibility == View.VISIBLE }.map { v -> rect(v).apply { inset(-shadow, -shadow) } }
+        return PagePlace(rect(w), over)
+    }
+
+    /** What [PageLook] found of `w`'s page, on its own thread: what must be kept is written first, the page follows on the main one. */
+    private fun decided(from: PageLook<PagePlace>, w: PageView, v: PageLook.Verdict) {
+        Log.i(Browser.TAG, "page look: $v")
+        when (v) {
+            PageLook.Verdict.KEEP, PageLook.Verdict.HUNG -> Browser.foundDrawing(true)
+            PageLook.Verdict.NOT_HUNG -> Browser.foundDrawing(false)
+            else -> Unit
+        }
+        runOnUiThread {
+            if (v == PageLook.Verdict.KEEP || v == PageLook.Verdict.HUNG || v == PageLook.Verdict.NOT_HUNG) {
+                BrowserTabs.drawAll(Browser.softwareDrawing)
+                if (look === from) tried = null
+                if (v == PageLook.Verdict.KEEP && !isDestroyed) {
+                    snackbar(tr("Pages stayed black on this phone, so MDM now draws them without the graphics chip."), tr("Settings")) { settingsPage(push = true) }
+                }
+                Browser.changed()
+            } else if (look === from) {
+                when (v) {
+                    PageLook.Verdict.TRY -> { tried = w; w.software(true) }
+                    PageLook.Verdict.BACK, PageLook.Verdict.AGAIN -> { tried = null; w.software(Browser.softwareDrawing) }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    /** [cover] over the page's area: the page's colour, the accent's spinner in its middle ([tabChanged] takes it away). */
+    private fun coverPage() {
+        cover = FrameLayout(this).apply {
+            setBackgroundColor(k.window)
+            addView(ProgressBar(context).apply { indeterminateTintList = ColorStateList.valueOf(k.accent) },
+                FrameLayout.LayoutParams(k.dp(40), k.dp(40), Gravity.CENTER))
+        }.also { pageHolder.addView(it, k.frameMatch()) }
+    }
+
+    /** `then` on the main thread once the frame being made now is drawn (in onCreate: the screen's first). */
+    private fun afterFrame(then: () -> Unit) {
+        val main = android.os.Handler(mainLooper)
+        android.view.Choreographer.getInstance().postFrameCallback { main.post(then) }
     }
 
     private fun privateIntro() {
@@ -833,6 +1006,10 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
 
     override fun tabChanged(tab: BrowserTab) {
         if (tab !== BrowserTabs.current || !::root.isInitialized) return
+        if (tab.painted) {
+            cover?.let { pageHolder.removeView(it) }
+            cover = null
+        }
         if (tab.web == null && tab.screen === this && pageHolder.childCount == 0) {
             // Its page process ended: it loads again.
             show(tab)
@@ -946,17 +1123,28 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
      * to be drawn again in place.
      */
     private fun closeOverlay(back: Boolean = false) {
+        if (back && backToApp && overlays.size == 1) {
+            // The settings MDM's screen asked for: back there, the way the screen came (a push
+            // reversed). No page is made on the way out.
+            Browser.entry.finish(this, Browser.rtl)
+            return
+        }
         val v = overlays.removeLastOrNull() ?: return
         if (back) {
             // Out of the list already (Back goes to what is under it); drawn until out of sight.
             v.animate().cancel()
             v.animate().alpha(0f).translationX(side() * 0.25f * root.width).setDuration(200)
                 .setInterpolator(android.view.animation.AnimationUtils.loadInterpolator(this, android.R.interpolator.fast_out_linear_in))
-                .withEndAction { root.removeView(v) }
+                .withEndAction { root.removeView(v); uncovered() }
                 .start()
+            leaving = v
         } else {
             root.removeView(v)
+            // After what the caller puts in its place, if anything.
+            root.post { if (!isDestroyed) uncovered() }
         }
+        // Drawn again in place (refresh) over no page: still none.
+        if (pageless) return
         if (BrowserTabs.current == null) show(openTab(Browser.home, false, null))
     }
 
@@ -1133,18 +1321,30 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
         val updated = Browser.get("listsUpdated")?.toLongOrNull()
         val rules = Browser.get("listRules")
         val listsLine = when {
-            // Nothing is blocked until a list has loaded: said first, whatever else is going on.
-            !Browser.Lists.ready -> tr("Ad blocking starts once its lists have downloaded.") + when {
+            // Nothing is blocked until there is a list: said first, whatever else is going on.
+            Browser.adBlock && Browser.Lists.status != "ready" -> tr("Ad blocking starts once its lists have downloaded.") + when {
                 Browser.Lists.updating -> " " + tr("Updating…")
                 Browser.Lists.failed -> " " + tr("The block lists couldn't be downloaded. They are tried again later.")
                 else -> ""
             }
             Browser.Lists.updating -> tr("Updating…")
+            // Blocking is off (above): nothing tries again until it is on, or Update now.
+            Browser.Lists.status == "failed" -> tr("The block lists couldn't be downloaded.")
             updated != null -> tr("Updated {when}, {n} rules", "when" to DateUtils.getRelativeTimeSpanString(updated * 1000), "n" to (rules ?: "0"))
             else -> tr("Not downloaded yet")
         }
         val now = if (Browser.Lists.updating) null else pillButton(tr("Update now"), k.grid, k.text) { Browser.Lists.update(force = true) }
         body.addView(k.row(Glyph.Kind.RELOAD, tr("Update block lists"), listsLine, now) { Browser.Lists.update(force = true) }, k.matchWrap())
+        body.addView(k.row(
+            Glyph.Kind.GLOBE,
+            tr("Draw pages without the graphics chip"),
+            if (Browser.softwareFound) tr("MDM turned this on because pages weren't drawn on this phone. Pages are slower, and videos inside a page show only in full screen.")
+            else tr("Turn this on if pages stay black. Pages are slower, and videos inside a page show only in full screen."),
+            k.switchView(Browser.softwareDrawing),
+        ) {
+            stopLooking()
+            Browser.setSoftwareDrawing(!Browser.softwareDrawing)
+        }, k.matchWrap())
         header(tr("Search engine"))
         for (e in Browser.engines) {
             val on = e.id == Browser.engine.id
@@ -1566,6 +1766,28 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
     }
 
     /**
+     * A page's Click'n'Load: its links to MDM, which asks about the site and shows them in Link
+     * grabber. Only from the page being looked at: one in another tab, or behind MDM's own
+     * screen, can't bring anything up.
+     */
+    override fun clickNLoad(tab: BrowserTab, path: String, body: String, origin: String): String {
+        if (tab !== BrowserTabs.current || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+            return "failed: not in front"
+        }
+        val next = JSONObject(BrowserNative.nativeClickNLoad(path, body, origin, if (tab.private) 1 else 0))
+        if (next.optBoolean("show")) {
+            toMdm()
+        } else if (!next.isNull("say")) {
+            val offer = next.optBoolean("offer")
+            snackbar(next.getString("say"), if (offer) tr("Show") else null) {
+                BrowserNative.nativeClickNLoadShown()
+                toMdm()
+            }
+        }
+        return next.optString("reply")
+    }
+
+    /**
      * MDM's own screen in front (its downloads, or the window just opened for the browser:
      * Download video, Add link), coming in as `motion` says: forward (a push) unless it is
      * another of the app's sections.
@@ -1694,6 +1916,7 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
             fullDone = null
             c.show(WindowInsetsCompat.Type.systemBars())
             ViewCompat.requestApplyInsets(root)
+            uncovered()
         }
     }
 

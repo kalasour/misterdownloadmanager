@@ -114,20 +114,85 @@ pub fn forget_runtime(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// The program the person chose for `h`, if any and still there.
+/// The program the person chose for `h`, if any and still there. The version is the one it said
+/// when it was chosen; when that one is too old for MDM ([`too_old`]) it is asked again, as the
+/// person may have updated it in place since (`yt-dlp -U`), and the answer kept. A program that
+/// may be asked: never on the window's thread.
 pub fn chosen(dir: &Path, h: Helper) -> Option<Installed> {
-    slot(&mut read(dir), h).take().filter(|i| i.exe.is_file())
+    let mine = slot(&mut read(dir), h).take().filter(|i| i.exe.is_file())?;
+    if !too_old(h, &mine.version) {
+        return Some(mine);
+    }
+    let version = asked_again(h, &mine.exe).unwrap_or_else(|| mine.version.clone());
+    let now = Installed { version, ..mine };
+    let mut p = read(dir);
+    // Not when another program was chosen meanwhile.
+    if let Some(kept) = slot(&mut p, h)
+        && kept.exe == now.exe
+        && kept.version != now.version
+    {
+        kept.version.clone_from(&now.version);
+        if let Err(e) = write(dir, &p) {
+            tracing::warn!("{}'s new version could not be kept: {e}", h.name());
+        }
+    }
+    Some(now)
+}
+
+/// The version `exe` says now, None when it doesn't answer as `h`. Asked once for each of its
+/// files (their time and length), as it may stay too old and be looked for often.
+fn asked_again(h: Helper, exe: &Path) -> Option<String> {
+    type File = (std::path::PathBuf, Option<std::time::SystemTime>, u64);
+    static SAID: std::sync::Mutex<Vec<(File, Option<String>)>> = std::sync::Mutex::new(Vec::new());
+    let file = |m: std::fs::Metadata| (exe.to_owned(), m.modified().ok(), m.len());
+    let file = std::fs::metadata(exe).ok().map(file)?;
+    // Held while the program answers: a second reader waits for that answer.
+    let mut said = SAID
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, version)) = said.iter().find(|(f, _)| *f == file) {
+        return version.clone();
+    }
+    let version = version_of(h, exe).ok();
+    said.retain(|((path, ..), _)| path != exe);
+    said.push((file, version.clone()));
+    version
+}
+
+/// The oldest release of `h` MDM can drive; None for ffmpeg, whose builds don't all say a release.
+pub fn oldest(h: Helper) -> Option<&'static str> {
+    match h {
+        Helper::YtDlp => Some(crate::OLDEST_YTDLP),
+        Helper::GalleryDl => Some(crate::gallery::OLDEST),
+        Helper::Ffmpeg => None,
+    }
+}
+
+/// Whether an `h` of `version` is older than MDM can drive ([`oldest`]). One whose version can't
+/// be read isn't.
+pub fn too_old(h: Helper, version: &str) -> bool {
+    match h {
+        Helper::YtDlp => crate::ytdlp_too_old(version),
+        Helper::GalleryDl => crate::gallery::too_old(version),
+        Helper::Ffmpeg => false,
+    }
+}
+
+/// The program the person chose for `h`, when it is the one used: one too old for MDM, chosen
+/// before that was checked, is passed over ([`too_old`]).
+pub fn in_use(dir: &Path, h: Helper) -> Option<Installed> {
+    chosen(dir, h).filter(|mine| !too_old(h, &mine.version))
 }
 
 /// Use `exe` for `h` from now on, once it has answered as that program (`--version`) in a
-/// release MDM can drive (gallery-dl: `gallery::OLDEST` or newer, #236).
+/// release MDM can drive ([`oldest`]).
 pub fn choose(dir: &Path, h: Helper, exe: &Path) -> Result<Installed, Error> {
     let installed = ask(h, exe)?;
-    if h == Helper::GalleryDl && crate::gallery::too_old(&installed.version) {
+    if let Some(oldest) = oldest(h).filter(|_| too_old(h, &installed.version)) {
         return Err(Error::TooOld {
             name: h.name(),
             version: installed.version,
-            oldest: crate::gallery::OLDEST,
+            oldest,
         });
     }
     let mut p = read(dir);
@@ -269,6 +334,89 @@ mod tests {
             !dir.path().join("gallery-dl").exists(),
             "nothing downloaded"
         );
+    }
+
+    /// A yt-dlp chosen before MDM checked its age, too old for the options MDM passes (it stops at
+    /// "no such option"), gives way to MDM's own copy; one of any age MDM can drive stays, and so
+    /// does one whose version can't be read.
+    #[test]
+    fn a_chosen_ytdlp_too_old_gives_way_to_mdms_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("my-yt-dlp");
+        std::fs::write(&exe, b"x").unwrap();
+        let pick = |version: &str| {
+            let ytdlp = Some(Installed {
+                version: version.into(),
+                exe: exe.clone(),
+            });
+            let p = Programs {
+                ytdlp,
+                ..Default::default()
+            };
+            write(dir.path(), &p).unwrap();
+            crate::installed(dir.path()).map(|i| i.version)
+        };
+        for old in ["2021.12.27", "2022.05.18", "2023.02.17"] {
+            assert_ne!(pick(old).as_deref(), Some(old), "used all the same");
+        }
+        // The last three aren't a release's date (a build of one's own): taken.
+        for fine in [
+            "2023.03.03",
+            "2023.03.04",
+            "2023.03.04.1",
+            "2026.12.12",
+            "git-0f1e2d",
+            "1.2.3",
+            "2022.13.01",
+        ] {
+            assert_eq!(pick(fine).as_deref(), Some(fine));
+        }
+    }
+
+    /// Going back to MDM's own yt-dlp ([`crate::use_own`]): with MDM's copy there, even
+    /// when no newer one can be had; with none, a failed install leaves the choice in use.
+    #[tokio::test]
+    async fn mdms_own_replaces_the_choice_only_once_it_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("my-yt-dlp");
+        std::fs::write(&exe, b"x").unwrap();
+        let mine = Installed {
+            version: "2025.06.30".into(),
+            exe,
+        };
+        let p = Programs {
+            ytdlp: Some(mine.clone()),
+            ..Default::default()
+        };
+        write(dir.path(), &p).unwrap();
+        // A down adapter refuses at once, before any server is asked.
+        let net = mdm_engine::Options {
+            route: mdm_engine::Route::Down {
+                label: "Offline test".into(),
+            },
+            ..Default::default()
+        };
+        crate::use_own(dir.path(), &net, None).await.unwrap_err();
+        assert_eq!(crate::installed(dir.path()), Some(mine));
+
+        let asset = crate::ytdlp_asset().unwrap_or("yt-dlp");
+        let own = crate::put(
+            dir.path(),
+            "yt-dlp",
+            "2026.12.12",
+            asset,
+            b"x",
+            "https://x/",
+        )
+        .unwrap();
+        // As its folder build leaves it (macOS takes no other).
+        std::fs::create_dir_all(own.exe.with_file_name("_internal")).unwrap();
+        assert_eq!(
+            crate::use_own(dir.path(), &net, None).await.unwrap(),
+            own.clone()
+        );
+        assert_eq!(chosen(dir.path(), Helper::YtDlp), None);
+        assert_eq!(crate::installed(dir.path()), Some(own));
     }
 
     /// A chosen runtime is kept beside the other choices, read back only while it is there, and

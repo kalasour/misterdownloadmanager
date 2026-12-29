@@ -68,17 +68,13 @@ impl GalleryDialog {
         );
         if let Some(d) = &mut self.phone_limit {
             let o = kit::dialog(ctx, id.with("limit"), d);
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                self.phone_limit = None;
-            } else {
-                match o {
-                    DialogOut::Open => {}
-                    DialogOut::Text(t) => {
-                        self.limit = t.chars().filter(char::is_ascii_digit).collect();
-                        self.phone_limit = None;
-                    }
-                    _ => self.phone_limit = None,
+            match o {
+                DialogOut::Open => {}
+                DialogOut::Text(t) => {
+                    self.limit = t.chars().filter(char::is_ascii_digit).collect();
+                    self.phone_limit = None;
                 }
+                _ => self.phone_limit = None,
             }
         }
         let (later, now) = out.footer;

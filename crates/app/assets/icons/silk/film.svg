@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+<defs><linearGradient id="f" gradientUnits="userSpaceOnUse" x1="2" y1="1" x2="14" y2="16"><stop offset="0" stop-color="#747474"/><stop offset="1" stop-color="#1c1c1c"/></linearGradient>
+<linearGradient id="s1" gradientUnits="userSpaceOnUse" x1="5" y1="3" x2="5" y2="7"><stop offset="0" stop-color="#7cc4ff"/><stop offset="1" stop-color="#4ca8f0"/></linearGradient>
+<linearGradient id="s2" gradientUnits="userSpaceOnUse" x1="5" y1="9" x2="5" y2="13"><stop offset="0" stop-color="#7cc4ff"/><stop offset="1" stop-color="#4ca8f0"/></linearGradient></defs>
+<path d="M2 1H5V2H11V1H14V16H11V15H5V16H2Z" fill="url(#f)"/>
+<path d="M3 2H4V3H3ZM3 4H4V5H3ZM3 6H4V7H3ZM3 8H4V9H3ZM3 10H4V11H3ZM3 12H4V13H3ZM3 14H4V15H3ZM12 2H13V3H12ZM12 4H13V5H12ZM12 6H13V7H12ZM12 8H13V9H12ZM12 10H13V11H12ZM12 12H13V13H12ZM12 14H13V15H12Z" fill="#b6b6b6"/>
+<path d="M5 3H11V8H5Z" fill="url(#s1)"/>
+<circle cx="10" cy="4" r=".9" fill="#ffdf5a"/>
+<path d="M5 4.4C6.5 4.6 8 6 11 6.2V8H5Z" fill="#38b84c"/>
+<path d="M5 7C7 6.2 9 6.4 11 7V8H5Z" fill="#98e05c"/>
+<path d="M5 9H11V14H5Z" fill="url(#s2)"/>
+<circle cx="10" cy="10" r=".9" fill="#ffdf5a"/>
+<path d="M5 10.4C6.5 10.6 8 12 11 12.2V14H5Z" fill="#38b84c"/>
+<path d="M5 13C7 12.2 9 12.4 11 13V14H5Z" fill="#98e05c"/>
+</svg>

@@ -5,15 +5,15 @@
 
 use egui::{Pos2, Ui, vec2};
 use mdm_ipc::siterules::{self, HeaderError};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{HeaderMap, HeaderName, USER_AGENT};
 
 use crate::model::OwnRequest;
 use crate::winui::{self, LIGHT_DISABLED, LIGHT_TEXT, r};
 
-/// Headers a site rule or a download's own settings add (#1778): each replaces the one of its
-/// name. A User-Agent among them goes to `agent` instead (the engine sends the download's
-/// User-Agent on each of its connections, the browser-like one too). One the engine couldn't send
-/// (a hand-edited file) is left out.
+/// Headers a download's own settings add (#1778): each replaces the one of its name. A
+/// User-Agent among them goes to `agent` instead (the engine sends the download's User-Agent on
+/// each of its connections, the browser-like one too). One the engine couldn't send (a
+/// hand-edited file) is left out.
 pub fn add_headers(headers: &mut HeaderMap, agent: &mut Option<String>, list: &[(String, String)]) {
     for (name, value) in list {
         if name.eq_ignore_ascii_case("user-agent") {
@@ -28,15 +28,15 @@ pub fn add_headers(headers: &mut HeaderMap, agent: &mut Option<String>, list: &[
         }
         if let (Ok(n), Ok(v)) = (
             HeaderName::from_bytes(name.as_bytes()),
-            HeaderValue::from_str(value),
+            mdm_engine::header_value(value),
         ) {
             headers.insert(n, v);
         }
     }
 }
 
-/// `agent` chosen by the user (a site rule's, a download's own): sent as it is, never another
-/// in its place (no fallback to MDM's former or own name when a site refuses it).
+/// `agent` chosen by the user: sent as it is, never another in its place (no fallback to MDM's
+/// former or own name when a site refuses it).
 pub fn choose_agent(opts: &mut mdm_engine::Options, agent: String) {
     opts.speak_as(agent);
     opts.agent_fallback = None;
@@ -55,7 +55,21 @@ pub fn apply_own(
 ) {
     let mut agent = None;
     add_headers(headers, &mut agent, &own.headers);
-    if let Some(agent) = own.user_agent.clone().or(agent) {
+    let agent = own.user_agent.clone().or(agent);
+    // Before the site rules' of the same names, wherever the download goes.
+    if let Some(rules) = &mut opts.rule_headers {
+        for (name, _) in &own.headers {
+            if let Ok(name) = HeaderName::from_bytes(name.as_bytes())
+                && name != USER_AGENT
+            {
+                rules.keep_own(name);
+            }
+        }
+        if agent.is_some() {
+            rules.keep_own(USER_AGENT);
+        }
+    }
+    if let Some(agent) = agent {
         choose_agent(opts, agent);
     }
     if let Some(n) = own.connections {
@@ -97,6 +111,19 @@ pub const PROXY_CHOICES: [&str; 3] = [
     crate::i18n::mark("This proxy:"),
 ];
 
+/// A site rule's box for its sign-in where a secure page or link leads to an http address
+/// (`SiteRule::http_too`; one given as http itself gets it either way), named by the error
+/// it is about too.
+// i18n: Site rule: check box; Cookie and Authorization are header names and stay as they are; "on to": where a secure (https) page or link leads. http addresses are the unprotected ones (not https)
+pub const HTTP_TOO: &str =
+    crate::i18n::mark("Send Cookie and Authorization on to unprotected (http) addresses");
+
+/// What the box does and its risk, in one sentence.
+pub const HTTP_TOO_WHAT: &str = crate::i18n::mark(
+    // i18n: Site rule: under the check box "Send Cookie and Authorization on to unprotected (http) addresses"; Cookie and Authorization are header names and stay as they are
+    "When a secure (https) page or link leads to an unprotected (http) address, this rule's Cookie and Authorization go there too, where others on your network could read them. An http address you add yourself always gets them.",
+);
+
 /// The fields as typed: a site rule's or a download's ([`For`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestEdit {
@@ -106,6 +133,8 @@ pub struct RequestEdit {
     pub own_conns: bool,
     pub conns: String,
     pub browser_like: bool,
+    /// A site rule's [`HTTP_TOO`].
+    pub http_too: bool,
     /// [`PROXY_CHOICES`]'s index.
     pub proxy: usize,
     pub proxy_addr: String,
@@ -125,6 +154,7 @@ pub struct Edited {
     pub headers: Vec<(String, String)>,
     pub connections: Option<u32>,
     pub browser_like: bool,
+    pub http_too: bool,
     /// As `OwnRequest::proxy` (and `SiteRule::proxy`).
     pub proxy: Option<String>,
     /// A site rule's proxy login: user ("" none), password; empty without a proxy of its own.
@@ -154,6 +184,7 @@ impl RequestEdit {
             own_conns: connections.is_some(),
             conns: connections.unwrap_or(default).to_string(),
             browser_like: rule.browser_like,
+            http_too: rule.http_too,
             proxy,
             proxy_addr,
             proxy_user: rule.proxy_user.clone(),
@@ -174,6 +205,7 @@ impl RequestEdit {
             own_conns: own.connections.is_some(),
             conns: own.connections.unwrap_or(current).to_string(),
             browser_like: false,
+            http_too: false,
             proxy,
             proxy_addr,
             proxy_user: String::new(),
@@ -254,6 +286,7 @@ impl RequestEdit {
             headers,
             connections,
             browser_like: self.what == For::Rule && self.browser_like,
+            http_too: self.what == For::Rule && self.http_too,
             proxy,
             proxy_login,
             mirrors,
@@ -354,6 +387,26 @@ impl RequestEdit {
             self.error = None;
         }
         y += 84.0;
+        if self.what == For::Rule {
+            winui::checkbox_light_until(
+                ui,
+                o + vec2(14.0, y - 2.0),
+                &mut self.http_too,
+                HTTP_TOO,
+                enabled,
+                Some(o.x + right),
+            );
+            let lines = winui::paragraph(
+                &p,
+                o.x + 34.0,
+                o.y + y + 26.0,
+                crate::i18n::t(HTTP_TOO_WHAT),
+                LIGHT_DISABLED(),
+                o.x + right,
+                14.0,
+            );
+            y += 28.0 + 14.0 * lines as f32;
+        }
         // i18n: Site rule / a download's Connection settings: check box before the number box; unticked, the number set in Options → Connection applies
         let conns_caption = crate::i18n::t("Number of connections:");
         let box_x = 14.0 + 16.0 + winui::text_width(&p, conns_caption).ceil() + 14.0;
@@ -517,6 +570,15 @@ impl RequestEdit {
     }
 }
 
+/// How tall the Site rule window is, its site row and OK and Cancel included: the sentence under
+/// [`HTTP_TOO`] takes as many lines as it needs in this language.
+pub fn rule_height(p: &egui::Painter) -> f32 {
+    let room = 460.0 - 14.0 - 34.0;
+    let what = crate::i18n::t(HTTP_TOO_WHAT);
+    let lines = winui::wrap_lines_font(p, winui::tahoma(), what, room).len();
+    390.0 + 28.0 + 14.0 * lines as f32
+}
+
 /// How tall a download's Mirrors box is (#1693): three lines.
 pub const MIRRORS_H: f32 = 54.0;
 
@@ -598,6 +660,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn own_headers_with_letters_beyond_ascii_are_sent_as_typed() {
+        let (mut headers, mut agent) = (HeaderMap::new(), None);
+        let list = [
+            ("X-Own".to_owned(), "Jos\u{e9} \u{645}".to_owned()),
+            ("X-Broken".to_owned(), "a\r\nX-Other: 1".to_owned()),
+        ];
+        add_headers(&mut headers, &mut agent, &list);
+        let sent = headers.get("x-own").map(|v| v.as_bytes());
+        assert_eq!(sent, Some("Jos\u{e9} \u{645}".as_bytes()));
+        assert_eq!(headers.get("x-broken"), None, "a line break is refused");
+    }
+
+    #[test]
     fn a_downloads_own_settings_come_last() {
         let own = OwnRequest {
             user_agent: None,
@@ -656,6 +731,27 @@ mod tests {
         assert_eq!(opts.proxy, mdm_engine::Proxy::None);
     }
 
+    /// OK and Cancel stand whole under a rule's fields, with room below them.
+    #[test]
+    fn a_rules_window_has_room_for_its_buttons() {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        winui::install_fonts(&mut fonts, None);
+        ctx.set_fonts(fonts);
+        let mut edit = RequestEdit::rule(&Default::default(), None, 8);
+        let (mut bottom, mut height) = (0.0, 0.0);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            // As the window lays them out: the fields from 66, the buttons 6 below, 21 high.
+            bottom = edit.fields(ui, Pos2::ZERO, 66.0, 460.0, true, 32) + 6.0 + 21.0;
+            height = rule_height(ui.painter());
+        });
+        out.textures_delta.clear();
+        assert!(
+            (8.0..20.0).contains(&(height - bottom)),
+            "{height} {bottom}"
+        );
+    }
+
     #[test]
     fn the_fields_read_back_what_they_were_given() {
         let own = OwnRequest {
@@ -687,6 +783,7 @@ mod tests {
         assert_eq!(read.proxy, own.proxy);
         assert_eq!(read.connections, own.connections);
         assert!(!read.browser_like);
+        assert!(!read.http_too);
         let mut bad = edit.clone();
         bad.headers = "X-A 1".into();
         assert!(bad.read(32).is_err());
@@ -702,9 +799,11 @@ mod tests {
             browser_like: true,
             ..Default::default()
         };
-        let edit = RequestEdit::rule(&rule, None, 8);
+        let mut edit = RequestEdit::rule(&rule, None, 8);
+        assert!(!edit.read(32).unwrap().http_too, "off until ticked");
+        edit.http_too = true;
         let read = edit.read(32).unwrap();
-        assert!(read.browser_like);
+        assert!(read.browser_like && read.http_too);
         assert_eq!(read.connections, None, "unticked: the default");
         assert_eq!(read.proxy, None, "As in Options");
         assert_eq!(read.proxy_login, (String::new(), String::new()));

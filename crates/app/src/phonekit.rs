@@ -390,12 +390,12 @@ pub fn state_layer(c: Color32) -> Color32 {
 
 // ---- layout from the reading's start --------------------------------------------------------
 
-/// Whether the interface reads right to left.
+/// Whether the pages are laid out from the right.
 fn rtl() -> bool {
-    crate::i18n::rtl()
+    crate::direction::mirrored()
 }
 
-/// The screen x `inset` from `r`'s start (left; right in a right-to-left language).
+/// The screen x `inset` from `r`'s start (left; right in a right-to-left layout).
 pub fn start_x(r: Rect, inset: f32) -> f32 {
     if rtl() {
         r.max.x - inset
@@ -452,7 +452,17 @@ pub fn layout(
         job.wrap.break_anywhere = rows == 1;
         job.wrap.overflow_character = Some('…');
     }
-    ui.painter().layout_job(job)
+    let mut galley = ui.painter().layout_job(job);
+    // Lines that read against the layout start under each other all the same, at the far side of
+    // the widest one, the block staying where it is (as winui's `line_pens`).
+    if galley.rows.len() > 1 && crate::direction::turned(text) {
+        let widest = galley.rows.iter().map(|r| r.size.x).fold(0.0, f32::max);
+        let away = if rtl() { -1.0 } else { 1.0 };
+        for row in &mut std::sync::Arc::make_mut(&mut galley).rows {
+            row.pos.x += away * (widest - row.size.x);
+        }
+    }
+    galley
 }
 
 /// One line of `text` laid out from its left (a label centred or placed by its left edge, in
@@ -557,6 +567,8 @@ pub struct Row<'a> {
     /// A picture in the icon's place (a language's flag): its image's address for egui's
     /// loaders and its bytes, drawn 24 dp wide at its own proportions.
     pub image: Option<(&'a str, &'static [u8])>,
+    /// `image` is an icon: square, without a flag's 4:3 and frame.
+    pub square: bool,
     pub trailing: Trailing<'a>,
     pub enabled: bool,
     /// A dangerous action (Reset): the title in the error colour.
@@ -570,6 +582,7 @@ impl<'a> Row<'a> {
             summary: None,
             icon: None,
             image: None,
+            square: false,
             trailing: Trailing::None,
             enabled: true,
             danger: false,
@@ -588,6 +601,11 @@ impl<'a> Row<'a> {
     pub fn image(mut self, uri: &'a str, bytes: &'static [u8]) -> Self {
         self.image = Some((uri, bytes));
         self
+    }
+    /// A coloured icon at its start (a queue's own), as `image` takes it.
+    pub fn picture(mut self, uri: &'a str, bytes: &'static [u8]) -> Self {
+        self.square = true;
+        self.image(uri, bytes)
     }
     pub fn trailing(mut self, t: Trailing<'a>) -> Self {
         self.trailing = t;
@@ -693,22 +711,25 @@ pub fn row(ui: &mut Ui, id: Id, r: &Row) -> Response {
         // 24 dp wide, a flag's 4:3 (18 dp tall), its corners softened, and a hairline round it
         // so a white flag keeps its edge on a light page.
         let c = pos2(start_x(rect, dp::MARGIN + lead_icon / 2.0), icon_y);
-        let at = Rect::from_center_size(c, vec2(lead_icon, lead_icon * 0.75));
+        let tall = if r.square { 1.0 } else { 0.75 };
+        let at = Rect::from_center_size(c, vec2(lead_icon, lead_icon * tall));
         let tint = if r.enabled {
             Color32::WHITE
         } else {
             Color32::WHITE.gamma_multiply(0.38)
         };
         egui::Image::from_bytes(uri.to_owned(), bytes)
-            .corner_radius(2.0)
+            .corner_radius(if r.square { 0.0 } else { 2.0 })
             .tint(tint)
             .paint_at(ui, at);
-        ui.painter().rect_stroke(
-            at,
-            2.0,
-            egui::Stroke::new(1.0, t.outline_variant),
-            egui::StrokeKind::Inside,
-        );
+        if !r.square {
+            ui.painter().rect_stroke(
+                at,
+                2.0,
+                egui::Stroke::new(1.0, t.outline_variant),
+                egui::StrokeKind::Inside,
+            );
+        }
     } else if let Some(i) = r.icon {
         let c = pos2(start_x(rect, dp::MARGIN + lead_icon / 2.0), icon_y);
         icon(
@@ -1484,6 +1505,8 @@ pub enum Stage {
     Connecting,
     /// A video page being read (yt-dlp looking the video up).
     GettingVideo,
+    /// A video whose page is read: its streams chosen, its first connection made.
+    StartingVideo,
     /// A magnet link's torrent being asked of its peers.
     GettingTorrentInfo,
     /// Waiting for its queue to give it a place.
@@ -1497,9 +1520,10 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub const ALL: [Stage; 7] = [
+    pub const ALL: [Stage; 8] = [
         Stage::Connecting,
         Stage::GettingVideo,
+        Stage::StartingVideo,
         Stage::GettingTorrentInfo,
         Stage::WaitingForQueue,
         Stage::InstallingTools,
@@ -1514,6 +1538,8 @@ impl Stage {
             Stage::Connecting => t("Connecting..."),
             // i18n: a download's stage on the phone while a video page is read
             Stage::GettingVideo => t("Getting the video..."),
+            // i18n: a video download's status once its page is read, while the video tool chooses its streams and the first connection is made, before any byte comes
+            Stage::StartingVideo => t("Starting the video's download…"),
             // i18n: a download's stage on the phone while a magnet link's torrent is asked of its peers
             Stage::GettingTorrentInfo => t("Getting torrent info..."),
             // i18n: a download's stage on the phone while it waits for its queue
@@ -1654,6 +1680,113 @@ fn float(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(floating_key(), pass));
 }
 
+/// A sheet, dialog, page or window over the app's pages, while it is drawn ([`in_front`]).
+#[derive(Clone, Copy)]
+struct Floating {
+    id: Id,
+    /// The passes it opened in and was last drawn in.
+    since: u64,
+    last: u64,
+}
+
+fn stack_key() -> Id {
+    Id::unique("phonekit-stack")
+}
+
+/// What `id` is, for [`in_front`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Over {
+    /// A sheet or a dialog: over the page a tap raised, in every pass it is in front.
+    Sheet,
+    /// A page or a window: raised as it opens, then left where it is (its own sheets, menus and
+    /// selection handles come over it).
+    Page,
+}
+
+/// `id`, drawn in this pass, put over everything that was there when it opened: what opened last
+/// is in front, and it alone asks egui for the top. Each asking in every pass, egui kept the
+/// order they were first shown in, and a download handed over by another app opened its sheet
+/// under Download complete's (#2736). Returns whether it is in front: Back is its own then, and
+/// nobody else's.
+pub(crate) fn in_front(ctx: &egui::Context, id: Id, over: Over) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    let (front, since) = ctx.data_mut(|d| {
+        let stack = d.get_temp_mut_or_default::<Vec<Floating>>(stack_key());
+        // What wasn't drawn in the pass before has closed.
+        stack.retain(|f| f.last + 1 >= pass);
+        let since = match stack.iter_mut().find(|f| f.id == id) {
+            Some(f) => {
+                f.last = pass;
+                f.since
+            }
+            None => {
+                stack.push(Floating {
+                    id,
+                    since: pass,
+                    last: pass,
+                });
+                pass
+            }
+        };
+        (stack.last().is_some_and(|f| f.id == id), since)
+    });
+    // The pass it opens in isn't enough: what was in front until now may have asked for the top
+    // in it too. The next one is its own.
+    let opening = since + 1 >= pass;
+    if front && (over == Over::Sheet || opening) {
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, id));
+    }
+    if since == pass {
+        // A text box under it gives up the keyboard, which went on typing into it unseen. The
+        // box of what opens asks for it after this.
+        ctx.memory_mut(|m| {
+            if let Some(field) = m.focused() {
+                m.surrender_focus(field);
+            }
+        });
+        ctx.request_repaint();
+    }
+    front
+}
+
+/// Whether something floats over the app's pages ([`in_front`]): Back is for it, not for them.
+pub(crate) fn covered(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Vec<Floating>>(stack_key()))
+        .is_some_and(|stack| stack.iter().any(|f| f.last + 1 >= pass))
+}
+
+fn drawn_in_key(layer: Id) -> Id {
+    layer.with("kit-drawn-in")
+}
+
+/// The layer `layer` is a scaled part of the layer `of` (`phone::fitted`, `phone::zoomed`):
+/// [`covered_layer`] answers for it as for that one.
+pub(crate) fn drawn_in(ctx: &egui::Context, layer: Id, of: Id) {
+    ctx.data_mut(|d| d.insert_temp(drawn_in_key(layer), of));
+}
+
+/// Whether the layer `id` (or the one it is a part of, [`drawn_in`]) is under something that
+/// opened after it ([`in_front`]). False for a layer that isn't one of those (every window of
+/// the desktop).
+pub(crate) fn covered_layer(ctx: &egui::Context, id: Id) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    // A scaled part within a scaled part at most.
+    let id = (0..2).fold(id, |id, _| {
+        ctx.data(|d| d.get_temp(drawn_in_key(id))).unwrap_or(id)
+    });
+    ctx.data(|d| d.get_temp::<Vec<Floating>>(stack_key()))
+        .is_some_and(|stack| {
+            let mut live = stack.iter().filter(|f| f.last + 1 >= pass);
+            live.any(|f| f.id == id) && live.next().is_some()
+        })
+}
+
+/// Back (Escape) taken, when it was pressed this frame.
+pub(crate) fn take_back(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+}
+
 /// A [`sheet`] with a footer `footer_h` dp tall that stays at its bottom, above the system's
 /// bars, while the body scrolls under it (its main action: a full-width button always in
 /// reach). `footer` draws in its rect (screen); a hairline parts it from the body. Returns the
@@ -1672,8 +1805,12 @@ pub fn sheet_with_footer<R, F>(
     let room = room(ctx);
     let screen = ctx.viewport_rect();
     let shown = opening(ctx, id, 0.3);
-    // Back (Escape, `android.rs`) closes the sheet, not the page or the window under it.
-    let back = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    // Over the page it opened from, whatever was tapped on that page last (egui raises the
+    // area a tap lands in, which put the page over a sheet opened from one of its buttons).
+    let front = in_front(ctx, id, Over::Sheet);
+    // Back (Escape, `android.rs`) closes the sheet, not the page or the window under it; what
+    // has opened over the sheet takes it first.
+    let back = front && take_back(ctx);
     // Its height from the last frame (its contents'), at most 90 % of the room.
     let hkey = id.with("kit-sheet-h");
     let want: f32 = ctx
@@ -1684,9 +1821,6 @@ pub fn sheet_with_footer<R, F>(
     let dkey = id.with("kit-sheet-drag");
     let drag: f32 = ctx.data(|d| d.get_temp(dkey)).unwrap_or(0.0);
     let top = room.max.y - height * shown + drag.max(0.0);
-    // Over the page it opened from, whatever was tapped on that page last (egui raises the
-    // area a tap lands in, which put the page over a sheet opened from one of its buttons).
-    ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, id));
     egui::Area::new(id)
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
@@ -2168,6 +2302,9 @@ fn field_rows(
     // Supporting text: 16 dp in, as the field's text.
     if let Some(g) = eg {
         draw_from_start(ui, g, start_x(rect, dp::MARGIN + 16.0), fbox.max.y + 4.0);
+        // The text box, put in the field's middle, took the place of what comes next back to the
+        // box's own end: below this text too, or the next row is drawn over it.
+        ui.advance_cursor_after_rect(rect);
     }
     FieldOut {
         changed: response.changed(),
@@ -2482,7 +2619,7 @@ impl Dialog {
 
 /// `d` drawn over the dimmed screen, centred (280 to 560 dp wide, 28 dp corners, 24 dp
 /// padding, its title in Headline Small, its buttons at its end), above the keyboard while one
-/// is up. Back cancels it (the caller's [`crate::app`] back order asks it first).
+/// is up. Back cancels it while it is in front ([`in_front`]).
 pub fn dialog(ctx: &egui::Context, id: Id, d: &mut Dialog) -> DialogOut {
     float(ctx);
     let t = tones();
@@ -2494,9 +2631,12 @@ pub fn dialog(ctx: &egui::Context, id: Id, d: &mut Dialog) -> DialogOut {
     let h_last: f32 = ctx.data(|d| d.get_temp(hkey)).unwrap_or(200.0);
     let h = h_last.min(room.height() - 48.0);
     let rect = Rect::from_center_size(room.center(), vec2(w, h));
-    let mut out = DialogOut::Open;
-    // Over the page or sheet it opened from (see `sheet_with_footer`).
-    ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, id));
+    // Over the page or sheet it opened from, and Back is its own (see `sheet_with_footer`).
+    let mut out = if in_front(ctx, id, Over::Sheet) && take_back(ctx) {
+        DialogOut::Cancelled
+    } else {
+        DialogOut::Open
+    };
     egui::Area::new(id)
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
@@ -4037,6 +4177,38 @@ mod tests {
         out.textures_delta.clear();
     }
 
+    /// #2741: on a page laid out the other way than its text reads, a wrapped text's lines still
+    /// start under each other; laid out as the language is written, they are untouched.
+    #[test]
+    fn a_wrapped_text_starts_each_line_at_its_own_side() {
+        use crate::direction::{Layout, Testing};
+        let edges = |text, choice| {
+            let _t = Testing::new(text, choice);
+            let ctx = egui::Context::default();
+            let mut rows = Vec::new();
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let s = "one two three four five six seven eight nine ten";
+                let g = layout(ui, s, FontId::proportional(16.0), Color32::WHITE, 120.0, 0);
+                rows = g
+                    .rows
+                    .iter()
+                    .map(|r| (r.pos.x, r.pos.x + r.size.x))
+                    .collect();
+            });
+            out.textures_delta.clear();
+            assert!(rows.len() > 1);
+            rows
+        };
+        let even = |v: Vec<f32>| v.iter().all(|x| (x - v[0]).abs() < 1.5);
+        let with = edges(false, Layout::Automatic);
+        assert!(even(with.iter().map(|r| r.0).collect()), "{with:?}");
+        // English on a page laid out from the right: the block ends at that edge (0), its lines
+        // start under each other at the left.
+        let against = edges(false, Layout::RightToLeft);
+        assert!(even(against.iter().map(|r| r.0).collect()), "{against:?}");
+        assert!(against.iter().any(|r| r.1.abs() < 1.5), "{against:?}");
+    }
+
     /// WCAG's contrast ratio of two colours.
     fn contrast(a: Color32, b: Color32) -> f32 {
         let (x, y) = (luminance(a), luminance(b));
@@ -4246,6 +4418,368 @@ mod tests {
         );
     }
 
+    /// What follows a field with an error begins below the error's text, not on it (the phone's
+    /// Move/Rename: its Folder row was drawn over "A file with this name is already...").
+    #[test]
+    fn what_follows_a_field_leaves_room_for_its_error() {
+        let ctx = egui::Context::default();
+        let next = |error: Option<&str>, t: f64| {
+            let (mut start, mut after) = (0.0, 0.0);
+            frame(&ctx, t, |ctx| {
+                egui::Area::new(Id::unique("form")).show(ctx, |ui| {
+                    ui.set_width(360.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    start = ui.cursor().min.y;
+                    let mut text = "a.bin".to_owned();
+                    let _ = field(
+                        ui,
+                        Id::unique("name"),
+                        "File name",
+                        &mut text,
+                        Keyboard::Text,
+                        false,
+                        "",
+                        error,
+                    );
+                    after = ui.cursor().min.y;
+                });
+            });
+            after - start
+        };
+        next(None, 0.0);
+        let plain = next(None, 0.1);
+        let with_error = next(Some("Taken."), 0.2);
+        assert!(
+            with_error >= plain + 4.0 + Type::BodySmall.line(),
+            "{plain} without an error, {with_error} with one"
+        );
+    }
+
+    /// A window that opens while a sheet is up (Add a link, for a download another app hands over
+    /// while Download complete is there, #2736) comes over it, though it was shown once before
+    /// (egui keeps an area's place from its last time), whichever of the two is drawn first; and
+    /// Back is for the window, then for the sheet.
+    #[test]
+    fn a_window_opened_over_a_sheet_is_over_it_and_takes_back() {
+        for sheet_first in [true, false] {
+            let ctx = egui::Context::default();
+            let sheet = Id::unique("test-news");
+            let window = Id::unique("test-window");
+            let mut t = 0.0;
+            // One pass: the sheet, the window or both, Back pressed or not. The sheet's answer,
+            // and whether the window saw Back.
+            let mut pass = |with_sheet: bool, with_window: bool, back: bool| {
+                t += 0.1;
+                let events = back
+                    .then_some(egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    })
+                    .into_iter()
+                    .collect();
+                let input = egui::RawInput {
+                    time: Some(t),
+                    events,
+                    ..Default::default()
+                };
+                let (mut news, mut seen) = (AskOut::Open, false);
+                let mut out = ctx.run_pass(input, |ctx| {
+                    let ask = |ctx: &egui::Context| ask_sheet(ctx, sheet, "", &[], &[], &[]);
+                    if with_sheet && sheet_first {
+                        news = ask(ctx);
+                    }
+                    if with_window {
+                        crate::app::phone::sheet_rise(ctx, 300.0);
+                        (seen, _) =
+                            crate::app::phone::sheet(ctx, window, "", Color32::WHITE, |ui| {
+                                ui.input(|i| i.key_pressed(egui::Key::Escape))
+                            });
+                    }
+                    if with_sheet && !sheet_first {
+                        news = ask(ctx);
+                    }
+                });
+                out.textures_delta.clear();
+                (news, seen)
+            };
+            // The window once, closed; then the sheet, and the window again over it.
+            for (with_sheet, with_window) in [(false, true), (false, false), (true, false)] {
+                for _ in 0..4 {
+                    pass(with_sheet, with_window, false);
+                }
+            }
+            for _ in 0..4 {
+                pass(true, true, false);
+            }
+            let r = ctx.content_rect();
+            let top = ctx.layer_id_at(pos2(r.center().x, r.max.y - 10.0));
+            assert_eq!(
+                top,
+                Some(egui::LayerId::new(egui::Order::Foreground, window)),
+                "the window is under the sheet (sheet drawn first: {sheet_first})"
+            );
+            assert_eq!(
+                pass(true, true, true),
+                (AskOut::Open, true),
+                "Back isn't the window's (sheet drawn first: {sheet_first})"
+            );
+            // The window closed: the sheet is there still, and Back is its own again.
+            for _ in 0..2 {
+                pass(true, false, false);
+            }
+            assert_eq!(pass(true, false, true).0, AskOut::Closed);
+        }
+    }
+
+    /// Runs `n` passes of `draw`, 0.3 s apart, Back pressed in the first when `back`.
+    fn passes(
+        ctx: &egui::Context,
+        t: &mut f64,
+        n: usize,
+        back: bool,
+        mut draw: impl FnMut(&egui::Context),
+    ) {
+        for k in 0..n {
+            *t += 0.3;
+            let events = (back && k == 0)
+                .then_some(egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .into_iter()
+                .collect();
+            let input = egui::RawInput {
+                time: Some(*t),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_pass(input, &mut draw);
+            out.textures_delta.clear();
+        }
+    }
+
+    /// A window of the app's own (Add a link), with a Cancel that Back presses: whether it was.
+    fn window(ctx: &egui::Context, id: &str) -> bool {
+        crate::app::phone::sheet_rise(ctx, 300.0);
+        crate::app::phone::sheet(ctx, Id::unique(id), "", Color32::WHITE, |ui| {
+            crate::winui::escape_pressed(ui)
+        })
+        .0
+    }
+
+    /// Back closes what is on top, one thing at a time: Add a link opened by another app over a
+    /// page and its dialog (Properties, Sort), then the dialog, then the page, whichever is
+    /// drawn first and whichever kind of page it is.
+    #[test]
+    fn back_is_for_the_window_then_the_dialog_then_the_page() {
+        for (window_first, plain) in [(true, true), (true, false), (false, true), (false, false)] {
+            let ctx = egui::Context::default();
+            let mut t = 0.0;
+            let (mut with_window, mut with_dialog, mut with_page) = (false, true, true);
+            let mut d = Dialog::choice("Sort", vec!["Name".into(), "Size".into()], Some(0));
+            // What each Back closed, in order.
+            let mut closed: Vec<&str> = Vec::new();
+            for step in 0..5 {
+                if step == 1 {
+                    with_window = true;
+                }
+                // The first two steps only open things.
+                passes(&ctx, &mut t, 6, step >= 2, |ctx| {
+                    let mut draw_window = |closed: &mut Vec<&str>| {
+                        if with_window && window(ctx, "test-add-link") {
+                            with_window = false;
+                            closed.push("window");
+                        }
+                    };
+                    if window_first {
+                        draw_window(&mut closed);
+                    }
+                    let id = Id::unique("test-back-page");
+                    let gone = with_page
+                        && if plain {
+                            page_plain(ctx, id, "Page", with_dialog, |_| ()).1
+                        } else {
+                            page(ctx, id, "Page", false, with_dialog, |_| (), 0.0, |_, _| ()).back
+                        };
+                    if gone {
+                        with_page = false;
+                        closed.push("page");
+                    }
+                    if with_dialog
+                        && dialog(ctx, Id::unique("test-back-dialog"), &mut d)
+                            == DialogOut::Cancelled
+                    {
+                        with_dialog = false;
+                        closed.push("dialog");
+                    }
+                    if !window_first {
+                        draw_window(&mut closed);
+                    }
+                });
+                let want = ["window", "dialog", "page"];
+                assert_eq!(
+                    closed,
+                    want[..(step as usize).saturating_sub(1)],
+                    "step {step}, the window drawn first: {window_first}, a plain page: {plain}"
+                );
+            }
+        }
+    }
+
+    /// Two links shared one after the other: Back closes the second's window, then the first's.
+    #[test]
+    fn back_closes_one_of_two_windows() {
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let mut open = vec!["test-link-1"];
+        passes(&ctx, &mut t, 4, false, |ctx| {
+            window(ctx, "test-link-1");
+        });
+        open.push("test-link-2");
+        for left in [2, 1, 0] {
+            passes(&ctx, &mut t, 4, left < 2, |ctx| {
+                open.retain(|id| !window(ctx, id));
+            });
+            assert_eq!(open, ["test-link-1", "test-link-2"][..left]);
+        }
+    }
+
+    /// Rename inside Add a link: Back closes the name's dialog and leaves the window.
+    #[test]
+    fn back_in_a_windows_dialog_leaves_the_window() {
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let mut rename = Some(Dialog::text("Rename", "Name", "archive.zip", false, None));
+        let mut closed = false;
+        for (back, renaming, shut) in [
+            (false, true, false),
+            (true, false, false),
+            (true, false, true),
+        ] {
+            passes(&ctx, &mut t, 4, back, |ctx| {
+                if closed {
+                    return;
+                }
+                crate::app::phone::sheet_rise(ctx, 300.0);
+                crate::app::phone::sheet(ctx, Id::unique("test-info"), "", Color32::WHITE, |ui| {
+                    if let Some(d) = &mut rename
+                        && dialog(ui.ctx(), Id::unique("test-rename"), d) != DialogOut::Open
+                    {
+                        rename = None;
+                    }
+                    closed |= crate::winui::escape_pressed(ui);
+                });
+            });
+            // The first Back is the dialog's, the second the window's.
+            assert_eq!((rename.is_some(), closed), (renaming, shut));
+        }
+    }
+
+    /// Helpers open, a link shared: Back closes Add a link, then Helpers. On a computer, Escape
+    /// in Video Helpers goes no further.
+    #[test]
+    fn back_over_helpers_is_for_the_window() {
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let (mut helpers, mut link) = (true, false);
+        let mut closed: Vec<&str> = Vec::new();
+        for step in 0..4usize {
+            link |= step == 1;
+            passes(&ctx, &mut t, 4, step >= 2, |ctx| {
+                if helpers {
+                    let id = Id::unique("test-helpers");
+                    if page(ctx, id, "Helpers", false, false, |_| (), 0.0, |_, _| ()).back {
+                        helpers = false;
+                        closed.push("helpers");
+                    }
+                    crate::app::helpers_had_back(ctx, true);
+                }
+                if link && window(ctx, "test-helpers-link") {
+                    link = false;
+                    closed.push("link");
+                }
+            });
+            assert_eq!(closed, ["link", "helpers"][..step.saturating_sub(1)]);
+        }
+        passes(&ctx, &mut t, 1, true, |ctx| {
+            crate::app::helpers_had_back(ctx, false);
+            assert!(!ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+        });
+    }
+
+    /// A desktop window's layout drawn smaller to fit the phone (the Scheduler) is in a layer of
+    /// its own: under a window that opened over it, it doesn't read Back either.
+    #[test]
+    fn a_covered_window_drawn_smaller_leaves_back() {
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let (mut wide, mut link) = (true, false);
+        let mut closed: Vec<&str> = Vec::new();
+        for step in 0..4usize {
+            link |= step == 1;
+            passes(&ctx, &mut t, 4, step >= 2, |ctx| {
+                let id = Id::unique("test-wide");
+                let width = ctx.content_rect().width() * 2.0;
+                if wide
+                    && crate::app::phone::sheet(ctx, id, "", Color32::WHITE, |ui| {
+                        crate::app::phone::fitted(ui, id.with("fit"), width, |ui| {
+                            assert_ne!(ui.layer_id().id, id, "not drawn smaller");
+                            crate::winui::escape_pressed(ui)
+                        })
+                    })
+                    .0
+                {
+                    wide = false;
+                    closed.push("wide");
+                }
+                if link && window(ctx, "test-wide-link") {
+                    link = false;
+                    closed.push("link");
+                }
+            });
+            assert_eq!(closed, ["link", "wide"][..step.saturating_sub(1)]);
+        }
+    }
+
+    /// A text box has the keyboard and a window opens over it: the box gives the keyboard up (it
+    /// went on taking what was typed, unseen), and the box of a dialog that opens has it.
+    #[test]
+    fn a_box_under_what_opens_gives_up_the_keyboard() {
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let field = Id::unique("test-covered-box");
+        let draw_box = |ctx: &egui::Context| {
+            egui::Area::new(Id::unique("test-covered-page")).show(ctx, |ui| {
+                let at = Rect::from_min_size(Pos2::ZERO, vec2(200.0, 48.0));
+                ui.interact(at, field, Sense::click())
+            });
+        };
+        passes(&ctx, &mut t, 2, false, draw_box);
+        ctx.memory_mut(|m| m.request_focus(field));
+        passes(&ctx, &mut t, 2, false, draw_box);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(field));
+        passes(&ctx, &mut t, 3, false, |ctx| {
+            draw_box(ctx);
+            window(ctx, "test-covering-link");
+        });
+        assert_eq!(ctx.memory(|m| m.focused()), None);
+        ctx.memory_mut(|m| m.request_focus(field));
+        let mut rename = Dialog::text("Rename", "Name", "archive.zip", false, None);
+        passes(&ctx, &mut t, 3, false, |ctx| {
+            draw_box(ctx);
+            window(ctx, "test-covering-link");
+            dialog(ctx, Id::unique("test-covering-dialog"), &mut rename);
+        });
+        let has = ctx.memory(|m| m.focused());
+        assert!(has.is_some_and(|id| id != field), "{has:?}");
+    }
+
     /// A short wait shows no loader; a longer one shows it after 300 ms and keeps it 500 ms at
     /// least, even when the work ends just after.
     #[test]
@@ -4373,13 +4907,6 @@ mod tests {
 // --- B ---------------------------------------------------------------------------------------
 // Agent B's parts (a download's screens): the lead reconciles them with the kit above.
 
-/// [`dialog`] that Back cancels (a dialog leaves Back to its caller).
-pub fn dialog_back(ctx: &egui::Context, id: Id, d: &mut Dialog) -> DialogOut {
-    let back = back_pressed(ctx);
-    let out = dialog(ctx, id, d);
-    if back { DialogOut::Cancelled } else { out }
-}
-
 /// What an [`ask_sheet`]'s taps asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AskOut {
@@ -4494,8 +5021,9 @@ pub struct PageOut<R, F> {
 /// Add torrent...): the small top app bar with its back arrow and `title`, `body` scrolled under
 /// it, and a footer `footer_h` dp tall that stays at the bottom, above the keyboard and the
 /// system's bars (the page's main actions always in reach), parted from the body by a hairline.
-/// Back (Escape) is taken only while `modal` is false: a dialog or a sheet over the page takes it
-/// first (they are drawn after the page). `busy` runs the bar's indeterminate line.
+/// Back (Escape) is taken only while the page is in front ([`in_front`]) and `modal` is false: a
+/// dialog, a sheet or another window over the page takes it first. `busy` runs the bar's
+/// indeterminate line.
 #[allow(clippy::too_many_arguments)]
 pub fn page<R, F>(
     ctx: &egui::Context,
@@ -4513,8 +5041,13 @@ pub fn page<R, F>(
     let screen = ctx.viewport_rect();
     let shown = opening(ctx, id, 0.25);
     let going = leaving(ctx, id, false);
-    let key_back =
-        !modal && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    // Over what was drawn before it (a page opened from another, Helpers from Download video),
+    // as it opens only: the sheets and dialogs drawn after it come over it in turn. Raised every
+    // frame, it went over a sheet of its own that was shut for a while (Quality's, #2454): egui
+    // keeps the order of the layers that all ask for the top in one frame, so the sheet,
+    // opened again, stayed under the page, unseen, and its page looked dead to the touch.
+    let front = in_front(ctx, id, Over::Page);
+    let key_back = front && !modal && take_back(ctx);
     // Opening, it comes in from the trailing side, as Android's pages do; going back, it goes
     // out the same way (the caller hears Back once it has gone).
     let (dx, opacity) = push_motion(room.width(), 0.15, shown, going.unwrap_or(0.0));
@@ -4531,14 +5064,6 @@ pub fn page<R, F>(
         .unwrap_or((0, 0));
     let new = !(last > 0 && last + 1 >= pass);
     let round = if new { round + 1 } else { round };
-    // Over what was drawn before it (a page opened from another, Helpers from Download video),
-    // as it opens only: the sheets and dialogs drawn after it come over it in turn. Raised every
-    // frame, it went over a sheet of its own that was shut for a while (Quality's, #2454): egui
-    // keeps the order of the layers that all ask for the top in one frame, so the sheet,
-    // opened again, stayed under the page, unseen, and its page looked dead to the touch.
-    if new {
-        ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, id));
-    }
     ctx.data_mut(|d| d.insert_temp(gkey, (round, pass)));
     let out = egui::Area::new(id)
         .order(egui::Order::Foreground)
@@ -4919,30 +5444,11 @@ pub fn page_plain_footer<R, F>(
     let room = room(ctx);
     let screen = ctx.viewport_rect();
     let shown = opening(ctx, id, 0.25);
-    // Pages over pages (Torrent files over Properties): Back is the one drawn last's, as it is
-    // drawn over the others. Each frame's pages, in order, and the last frame's.
-    let pass = ctx.cumulative_pass_nr();
-    let stack_key = Id::unique("kit-page-stack");
-    let top = ctx.data_mut(|d| {
-        let (at, now, last) = d.get_temp_mut_or_default::<(u64, Vec<Id>, Vec<Id>)>(stack_key);
-        if *at != pass {
-            *last = std::mem::take(now);
-            *at = pass;
-        }
-        now.push(id);
-        (
-            last.last() == Some(&id) || !last.contains(&id),
-            !last.contains(&id),
-        )
-    });
-    let (top, new) = top;
-    // Opened over another page: drawn over it (egui keeps an area's place from its last time).
-    if new {
-        ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, id));
-    }
+    // Opened over another page (Torrent files over Properties): drawn over it (egui keeps an
+    // area's place from its last time), and Back is its own.
+    let front = in_front(ctx, id, Over::Page);
     let going = leaving(ctx, id, false);
-    let back_key =
-        top && !modal && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let back_key = front && !modal && take_back(ctx);
     // In from the trailing side; going back, out the same way (see `page`).
     let (dx, opacity) = push_motion(room.width(), 0.25, shown, going.unwrap_or(0.0));
     ctx.set_transform_layer(
@@ -5065,22 +5571,9 @@ pub fn info_row(ui: &mut Ui, label: &str, value: &str, ink: Option<Color32>) {
     crate::winui::expose(&resp, egui::Role::Label, &speech, true, None);
 }
 
-/// `id`'s area (a dialog's, a sheet's over a [`page`]) put over everything shown before it, as
-/// egui keeps an area's place from the last time it was shown: `id`, to draw it with.
-pub fn on_top(ctx: &egui::Context, id: Id) -> Id {
-    ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, id));
-    id
-}
-
 /// A label without its colon ("Status:" as a row's title: "Status").
 pub fn no_colon(s: &str) -> &str {
     s.trim_end_matches([':', '：', ' '])
-}
-
-/// Back (Escape) taken for what floats over a page (a [`dialog`], which leaves it to its
-/// owner): true when it was pressed this frame.
-pub fn back_pressed(ctx: &egui::Context) -> bool {
-    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 }
 
 // --- D ---

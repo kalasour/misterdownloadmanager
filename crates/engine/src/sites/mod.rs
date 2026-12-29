@@ -6,6 +6,7 @@
 pub mod archive;
 pub mod gdrive;
 mod gofile;
+pub(crate) mod itch;
 mod lulustream;
 mod mediafire;
 mod rapidgator;
@@ -149,12 +150,14 @@ pub(crate) fn read_page(at: &Url, page: &[u8]) -> PageSays {
 
 /// The page that gives `url` again when it stops working, for a site whose file addresses
 /// expire (MediaFire's, a few hours after its page gave one, #952; Rapidgator's, whose page is
-/// known only from `pages`: the browser's tab the download was started from and its Referer):
+/// known only from `pages`: the browser's tab the download was started from and its Referer;
+/// itch.io's, the same, #2730):
 /// the download's origin (`download::Ctx::refresh_target`). None: `url` itself is all there is.
 pub(crate) fn origin(url: &Url, pages: &[Url]) -> Option<Url> {
     mediafire::origin(url)
         .or_else(|| rapidgator::origin(url, pages))
         .or_else(|| lulustream::origin(url, pages))
+        .or_else(|| itch::origin(url, pages))
 }
 
 /// The link on `page` (answered at `at`) to the same file as `old`, a download's expired address
@@ -174,11 +177,18 @@ pub(crate) fn same_file_link_where(
     samefile::same_file_link_where(page, at, old, accept)
 }
 
-/// `url` is a site's address for a file that expires (a signed link: Rapidgator's file hosts'):
+/// `url` is a site's address for a file that expires (a signed link: Rapidgator's file hosts',
+/// itch.io's storage):
 /// a dead link's answer from it is the link expired (`Error::LinkExpired`), even when no page is
 /// known to ask for a fresh one.
 pub(crate) fn expiring(url: &Url) -> bool {
-    rapidgator::expiring(url)
+    rapidgator::expiring(url) || itch::expiring(url)
+}
+
+/// `url`, a page a download was started from, without the key in it that is its owner's alone (a
+/// purchase's on itch.io): for what is made to be handed on. None when it holds none.
+pub fn page_without_key(url: &Url) -> Option<Url> {
+    itch::without_key(url)
 }
 
 /// An answer that is a site's refusal by where it ended (`at`, asked as `asked`) and its status.

@@ -36,6 +36,23 @@ const APP_NAME = ext.runtime.getBrowserInfo
 
 const t = (key, ...subs) => ext.i18n.getMessage(key, subs) || key;
 
+// Developer tracing, off by default: set `mdmDebug` to true in the extension's local storage
+// (`chrome.storage.local.set({mdmDebug: true})` in this service worker's console). A trace never
+// holds an address, a site or a file name: they can carry sign-in tokens and say what was visited.
+let mdmDebug = false;
+ext.storage.local.get({ mdmDebug: false }).then((v) => (mdmDebug = Boolean(v.mdmDebug)), () => {});
+ext.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.mdmDebug) mdmDebug = Boolean(changes.mdmDebug.newValue);
+  if (area === "local" && changes.rules) {
+    const old = changes.rules.oldValue || {};
+    const next = changes.rules.newValue || {};
+    dbg("rules-stored", { oldAt: old.at, newAt: next.at, oldKey: old.bypassKey, newKey: next.bypassKey, oldCapture: old.capture, newCapture: next.capture });
+  }
+});
+const dbg = (tag, data) => {
+  if (mdmDebug) console.log(`[mdm:${tag}]`, data);
+};
+
 // ---- the native host ---------------------------------------------------------------------
 
 // How long an answer may take: the host starts Mister Download Manager when it isn't running
@@ -61,11 +78,18 @@ function hostProblem(error) {
   return "host-failed";
 }
 
-// `message` as it goes to the host: with the browser and the extension's version.
+// The browser's own words for a failed connection (#3620): kept with the status and shown in the
+// popup, since they say which half failed ("Failed to start native messaging host.": it never
+// ran; "Native host has exited.": it stopped before it answered). They name no address.
+const browserWords = (error) => String((error && error.message) || error || "").trim().slice(0, 300);
+
+// `message` as it goes to the host: with the browser and the extension's version, and without the
+// half an emoji leaves where a text was cut inside it: the host refuses the whole message for one.
 async function stamped(message) {
   const app = await APP_NAME;
   const brands = app ? [...BRANDS, app] : BRANDS;
-  return { ...message, userAgent: navigator.userAgent, brands, v: VERSION };
+  const sent = { ...message, userAgent: navigator.userAgent, brands, v: VERSION };
+  return JSON.parse(JSON.stringify(sent, (_, v) => (typeof v === "string" ? v.replace(/\p{Surrogate}/gu, "") : v)));
 }
 
 // A message to this computer's MDM, through its host: only ever this computer's, whatever "Send
@@ -86,8 +110,8 @@ async function native(message, ms = HOST_WAIT) {
   } catch (e) {
     const why = hostProblem(e);
     // With another MDM chosen, this computer's needn't be there.
-    if (!(await remoteTarget())) await noteStatus(why);
-    return { ok: false, why, error: String((e && e.message) || e) };
+    if (!(await remoteTarget())) await noteStatus(why, null, browserWords(e));
+    return { ok: false, why, error: browserWords(e) };
   }
 }
 
@@ -170,16 +194,18 @@ async function sendDownload(kind, message) {
       if (isSingle) {
         toSend = [message.url];
       } else {
-        const r = (await currentRules()) || { types: DEFAULT_TYPES };
-        const patterns = typePatterns(r.types || DEFAULT_TYPES);
+        const r = await currentRules();
+        const patterns = typePatterns(r ? r.types : DEFAULT_TYPES);
         const isCapturable = (u) => {
           if (typeof u !== "string" || !u) return false;
-          let ext = "";
+          // Match the decoded file name, leaving the request URL intact for the other MDM.
+          let path;
           try {
-            ext = extensionOf(new URL(u).pathname);
+            path = new URL(u).pathname;
           } catch {
-            ext = extensionOf(u.split(/[?#]/)[0]);
+            path = u;
           }
+          const ext = extensionOf(addressName(path));
           return Boolean(ext && patterns.some((p) => p.test(ext)));
         };
         const matching = message.links.filter(isCapturable);
@@ -311,7 +337,7 @@ async function remotePair(address, code) {
     const item = { url: base, token: r.body.token };
     updated.push(item);
     await ext.storage.local.set({ remotes: updated, remote: item });
-    await refreshRules();
+    await refreshRules(true);
     await showStatus();
     return { ok: true };
   }
@@ -330,7 +356,7 @@ async function remoteSelect(url) {
       await ext.storage.local.set({ status });
     }
     await ext.storage.local.set({ remote: target });
-    await refreshRules();
+    await refreshRules(true);
     await showStatus();
     return { ok: true };
   }
@@ -346,7 +372,7 @@ async function remoteForget(url) {
   const { remote } = await ext.storage.local.get({ remote: null });
   const nextRemote = remote && remote.url === url ? null : remote;
   await ext.storage.local.set({ remotes: updated, remote: nextRemote });
-  await refreshRules();
+  await refreshRules(true);
   await showStatus();
   return { ok: true };
 }
@@ -359,7 +385,7 @@ async function remoteOff() {
     await ext.storage.local.set({ status });
   }
   await ext.storage.local.set({ remote: null });
-  await refreshRules();
+  await refreshRules(true);
   await showStatus();
   return { ok: true };
 }
@@ -402,7 +428,7 @@ function hostAsk(message) {
       try {
         nativePort = ext.runtime.connectNative(HOST);
       } catch (e) {
-        resolve({ ok: false, why: hostProblem(e) });
+        resolve({ ok: false, why: hostProblem(e), error: browserWords(e) });
         return;
       }
       const port = nativePort;
@@ -414,7 +440,7 @@ function hostAsk(message) {
         const e = ext.runtime.lastError || port.error;
         if (nativePort === port) nativePort = null;
         const why = e ? hostProblem(e) : "not-running";
-        for (const r of hostWaiting.splice(0)) r({ ok: false, why });
+        for (const r of hostWaiting.splice(0)) r({ ok: false, why, error: browserWords(e) });
         if (awakeWanted && !e) holdAwake();
       });
     }
@@ -438,7 +464,7 @@ function hostAsk(message) {
     try {
       nativePort.postMessage(await stamped(message));
     } catch (e) {
-      finish({ ok: false, why: hostProblem(e) });
+      finish({ ok: false, why: hostProblem(e), error: browserWords(e) });
     }
   });
 }
@@ -450,7 +476,7 @@ async function nativeQuietly(message) {
   try {
     return (await withTimeout(ext.runtime.sendNativeMessage(HOST, await stamped(message)), RECENT_WAIT)) || {};
   } catch (e) {
-    return { ok: false, why: hostProblem(e) };
+    return { ok: false, why: hostProblem(e), error: browserWords(e) };
   }
 }
 
@@ -647,7 +673,7 @@ async function recentList(ask) {
   // Not answered: MDM not running (`off`), older than the list (`old`: an older helper refuses
   // the question), busy, or not reached (`why`).
   const old = reply.why === "refused";
-  if (reply.why && !old) await noteStatus(reply.why);
+  if (reply.why && !old) await noteStatus(reply.why, null, reply.error);
   // Busy is this question's timeout, not the app having no downloads: the count the badge
   // shows and the watch that keeps it fresh stay as they were.
   if (reply.appState !== "busy") await noteRunning(0);
@@ -782,13 +808,15 @@ async function readStatus() {
   return status;
 }
 
-// `why`: null when connected, else the reason (the help page's section). Written only when it
-// changes.
-async function noteStatus(why, app) {
+// `why`: null when connected, else the reason (the help page's section). `error`: the browser's
+// own words, kept for a connection that failed (the other reasons say it all). Written only when
+// it changes.
+async function noteStatus(why, app, error) {
   const now = await readStatus();
-  if (now.why === why && (!app || now.app === app)) return;
+  const words = why === "host-failed" ? error || "" : "";
+  if (now.why === why && (now.error || "") === words && (!app || now.app === app)) return;
   const was = !now.why || now.why === "update-app";
-  status = { ...now, why, app: app || now.app || null, at: Date.now() };
+  status = { ...now, why, error: words, app: app || now.app || null, at: Date.now() };
   await ext.storage.local.set({ status });
   await showStatus();
   // Unreachable, PDFs and music open in the browser again (and back once connected).
@@ -950,29 +978,101 @@ ext.tabs.onRemoved.addListener((id) => {
 
 // ---- the rules: Options in the app, kept here between the browser's stops ------------------
 
-// {types, capture, captureOff, excludedSites, excludedAddresses, opened, minKb, torrents, magnets, at};
+// {types, capture, captureOff, excludedSites, excludedAddresses, opened, minKb, torrents, magnets, guessed, at};
 // null until first asked. `captureOff`: why `capture` is false (a host before #208 doesn't say).
 // `torrents`: false while the app's Torrent settings leave .torrent files to the browser (#1058;
 // a host before it doesn't say, and takes them as listed). `magnets`: false while they leave
 // magnet links to it (#1958: saving .torrent links as files takes no magnet link).
+// `bypassKey`: the key held while clicking a link to leave its download to the browser (Options →
+// General → Keys): Alt, Ctrl, Shift or Delete; Alt from a host before it says.
+const BYPASS_KEYS = ["Alt", "Ctrl", "Shift", "Delete"];
+const cleanBypassKey = (key) => (key === "Del" ? "Delete" : BYPASS_KEYS.includes(key) ? key : "Alt");
 let rules = null;
+// A console handle: `__mdmDebugState()` in the service worker shows what is cached right now,
+// without the excluded sites and addresses.
+globalThis.__mdmDebugState = () => ({
+  mdmDebug,
+  rules: rules && { bypassKey: rules.bypassKey, capture: rules.capture, opened: rules.opened, at: rules.at },
+  rulesAskedAt,
+  why: status && status.why,
+});
 
 async function storedRules() {
   if (!rules) rules = (await ext.storage.local.get({ rules: null })).rules;
   return rules;
 }
 
-// One question at a time: callers meanwhile get its answer.
+// One question at a time: callers meanwhile get its answer, which may be of a moment before they
+// called. It is asked anew beside a running one when the settings may have changed since: `now`
+// (they just did, or the popup opens), or the browser was left meanwhile. Callers after that share
+// the newer one.
 let asking = null;
-// When Safari's page.js last had them asked for (once a minute at most, from every page).
+let askedAfter = 0;
+let rulesQuestion = 0;
+let rulesAnswered = 0;
+// When the rules were last asked for (the popup, a focus change, a page's key press): at most
+// once a second.
 let rulesAskedAt = 0;
-function refreshRules() {
-  asking = asking || askRules().finally(() => (asking = null));
+function refreshRules(now = false) {
+  if (now || !asking || askedAfter !== timesAway) {
+    askedAfter = timesAway;
+    const question = askRules().finally(() => {
+      if (asking === question) asking = null;
+    });
+    asking = question;
+  }
   return asking;
 }
 
+// Options changed in the app reach the extension without opening the popup: the host reads
+// downloads.json fresh on every question. The local app's settings can only change while the
+// browser is not focused (server mode and the remote API have no settings route), so losing
+// focus marks the rules possibly changed and regaining it asks the host once. A page shown again
+// (another tab chosen) says it was away too, in case the browser's own focus event was missed: that
+// asks the host only when the rules are older than RULES_AWAY_MS (each question starts the host's
+// program). A minute's fallback covers a file edited by hand or a future API.
+const RULES_ASK_EVERY_MS = 1000;
+const RULES_FRESH_MS = 1500;
+const RULES_AWAY_MS = 10000;
+const RULES_MAX_AGE_MS = 60000;
+let rulesMayHaveChanged = false;
+// How often the browser was left: an answer asked for before the last time says nothing of what
+// changed since.
+let timesAway = 0;
+// Kept in storage too: the worker may sleep while the browser is away.
+async function rulesAway() {
+  if (!rulesMayHaveChanged) {
+    const v = await ext.storage.local.get({ rulesMayHaveChanged: false });
+    if (v.rulesMayHaveChanged) rulesMayHaveChanged = true;
+  }
+  return rulesMayHaveChanged;
+}
+function rulesFreshNow() {
+  if (!rulesMayHaveChanged) return;
+  rulesMayHaveChanged = false;
+  ext.storage.local.set({ rulesMayHaveChanged: false }).catch(() => {});
+}
+async function refreshRulesSoon(maxAgeMs = RULES_MAX_AGE_MS, force = false) {
+  const r = await storedRules();
+  const now = Date.now();
+  const away = await rulesAway();
+  if (r && !away && now - r.at <= maxAgeMs) return r;
+  // Throttled: share the question in flight, or the stored rules when it brings none (a host
+  // that can't be reached must not hide the rules already known).
+  if (!force && now - rulesAskedAt < RULES_ASK_EVERY_MS) {
+    return (asking ? await asking.catch(() => null) : null) || r;
+  }
+  rulesAskedAt = now;
+  return (await refreshRules().catch(() => null)) || r;
+}
+
 async function askRules() {
+  const n = ++rulesQuestion;
+  const leftBefore = timesAway;
   const reply = await native({ rules: true });
+  // A later question was answered first: its answer stands.
+  if (n < rulesAnswered) return rules;
+  rulesAnswered = n;
   if (reply.ok && typeof reply.types === "string") {
     rules = {
       types: reply.types,
@@ -985,32 +1085,66 @@ async function askRules() {
       torrents: reply.torrents !== false,
       // A host before #1958 doesn't say: magnet links follow `torrents`, as they did.
       magnets: typeof reply.magnets === "boolean" ? reply.magnets : reply.torrents !== false,
+      // A host before the Keys setting doesn't say: Alt, as it was.
+      bypassKey: cleanBypassKey(reply.bypassKey),
       at: Date.now(),
     };
     await ext.storage.local.set({ rules });
+    if (leftBefore === timesAway) rulesFreshNow();
+    dbg("host-rules", { ok: reply.ok, bypassKey: reply.bypassKey, storedKey: rules.bypassKey, capture: rules.capture, opened: rules.opened, minKb: rules.minKb, magnets: rules.magnets, at: rules.at });
     await syncOpenedRule();
     return rules;
   }
   // No MDM on this computer, another one chosen: the app's default file types (the browser
   // keeps the files it would open).
   if (await remoteTarget()) {
-    rules = { types: DEFAULT_TYPES, capture: true, excludedSites: "", excludedAddresses: [], opened: false, minKb: 0, torrents: true, magnets: true, at: Date.now() };
+    // `guessed`: no MDM said them (the media list keeps its own floor, `listedFrom`).
+    rules = { types: DEFAULT_TYPES, capture: true, excludedSites: "", excludedAddresses: [], opened: false, minKb: 0, torrents: true, magnets: true, guessed: true, bypassKey: "Alt", at: Date.now() };
     // Kept as the app's are: Safari's page.js holds links by the stored copy.
     await ext.storage.local.set({ rules });
+    if (leftBefore === timesAway) rulesFreshNow();
+    dbg("host-rules-fallback", { why: "no-host", bypassKey: rules.bypassKey, at: rules.at });
     return rules;
   }
+  dbg("host-rules", { ok: false, why: "no-rules" });
   return null;
 }
 
-// The rules to decide by now: the stored ones at once (refreshed meanwhile once a minute old;
-// the host checks every offer again), else asked. None while the host can't be reached: then
-// the browser keeps everything.
+// The rules to decide by now: the stored ones while fresh, else the fresh ones asked for (the
+// host checks every offer again). None while the host can't be reached: then the browser keeps
+// everything.
 async function currentRules() {
   const r = await storedRules();
   const { why } = await readStatus();
-  if (!r || (why && why !== "update-app")) return refreshRules();
-  if (Date.now() - r.at > 60000) refreshRules();
-  return r;
+  const age = r ? Date.now() - r.at : null;
+  const broken = Boolean(why && why !== "update-app");
+  const away = await rulesAway();
+  const refresh = !r || broken || away || age > RULES_MAX_AGE_MS;
+  dbg("rules-cache", { at: r && r.at, ageMs: age, key: r && r.bypassKey, capture: r && r.capture, why, away, refresh });
+  if (!refresh) return r;
+  const fresh = await refreshRules().catch(() => null);
+  return broken ? fresh : fresh || r;
+}
+
+// Options changed while the browser was away: losing focus marks the rules possibly changed (the
+// local app could have been used), and regaining focus asks the host once. Switching tabs or
+// windows within the browser changes nothing.
+if (ext.windows?.onFocusChanged?.addListener) {
+  ext.windows.onFocusChanged.addListener((id) => {
+    const none = id === (ext.windows.WINDOW_ID_NONE ?? -1);
+    dbg("focus-change", { id, none });
+    if (none) {
+      rulesMayHaveChanged = true;
+      timesAway += 1;
+      ext.storage.local.set({ rulesMayHaveChanged: true }).catch(() => {});
+    } else {
+      // Gaining focus implies the window lost it before: if that loss event was missed (a
+      // sleeping worker), still refresh when the stored rules aren't fresh.
+      rulesAway()
+        .then((away) => refreshRulesSoon(away ? RULES_MAX_AGE_MS : RULES_FRESH_MS, away))
+        .catch(() => {});
+    }
+  });
 }
 
 function typePatterns(list) {
@@ -1020,13 +1154,14 @@ function typePatterns(list) {
     .map((t) => new RegExp("^" + t.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$", "i"));
 }
 
-// A .torrent, as the app tells one (mdm_ipc::capture::is_torrent): its name or an address's
-// path ends in .torrent, or its type is application/x-bittorrent.
+// A torrent has the application/x-bittorrent type or a .torrent suffix on the
+// suggested name or the decoded file name in any of the request URLs.
 function isTorrent(name, urls, mime) {
   const ends = (s) => /\.torrent$/i.test(s || "");
   const path = (u) => {
     try {
-      return new URL(u).pathname;
+      // A tracker may encode the dot or letters and give the attachment another name.
+      return addressName(new URL(u).pathname);
     } catch {
       return "";
     }
@@ -1133,7 +1268,7 @@ async function noteLeft(why, name, url, incognito, told) {
   await native({ declined: { why, name: declined.name, site: declined.site }, ...(incognito ? { private: true } : {}) });
 }
 
-// ---- what the page told us: forms posted, links clicked with Alt -------------------------
+// ---- what the page told us: forms posted, links clicked with the bypass key ---------------
 
 // Forms posted in a page or frame, by address: a download they lead to is posted again by the
 // app, with the same body (it can't be sent as a GET). Kept two minutes.
@@ -1156,7 +1291,8 @@ function formBody(details) {
   if (!rb) return { body: null };
   if (rb.formData) {
     const fields = Object.entries(rb.formData).flatMap(([k, values]) => values.map((v) => [k, String(v)]));
-    const size = fields.reduce((n, [k, v]) => n + k.length + v.length + 2, 0);
+    // Quick lower bound before encoding: one "=" per field and "&" between fields.
+    const size = fields.reduce((n, [k, v]) => n + k.length + v.length + 2, -1);
     return size > BODY_LIMIT ? { body: null } : { fields, type: "application/x-www-form-urlencoded" };
   }
   if (Array.isArray(rb.raw) && rb.raw.every((p) => p.bytes)) {
@@ -1260,8 +1396,11 @@ if (ext.webRequest) {
       }
       if (d.method !== "POST") return;
       const p = posts.get(d.url);
+      if (!p || p.id !== d.requestId) return;
       const ct = header("content-type");
-      if (p && p.id === d.requestId && ct && ct.value) p.type = ct.value;
+      if (ct && ct.value) p.type = ct.value;
+      const length = header("content-length");
+      if (length && length.value) p.length = Number(length.value);
     },
     navigations,
     ["requestHeaders"],
@@ -1276,9 +1415,15 @@ function postOf(url) {
   if (!p || Date.now() - p.at > 120000) return undefined;
   if (p.body === null || (p.fields && /multipart/i.test(p.type || ""))) return null;
   if (!p.fields) return { body: p.body, type: p.type };
+  // Firefox lists no field of a form over about 1 MB: sent again it would be empty. Only a form
+  // whose length is 0 has none.
+  if (!p.fields.length && (FIREFOX ? p.length !== 0 : p.length > 0)) return null;
   const params = new URLSearchParams();
   for (const [k, v] of p.fields) params.append(k, v);
-  return { body: params.toString(), type: "application/x-www-form-urlencoded" };
+  // Percent-encoding can turn a short field into a body too large for the host.
+  // The encoded string is ASCII, so its length is the byte count.
+  const body = params.toString();
+  return body.length > BODY_LIMIT ? null : { body, type: "application/x-www-form-urlencoded" };
 }
 
 // Where page loads' redirects started, by where they ended (two minutes): Firefox names a
@@ -1323,7 +1468,8 @@ function firstUrl(item) {
   return r && Date.now() - r.at < 120000 ? r.from : item.url;
 }
 
-// Links clicked with Alt (Option on a Mac) held (page.js): the browser keeps their download. By
+// Links clicked with the bypass key held (page.js; Options → General → Keys, Alt by default): the
+// browser keeps their download. By
 // the link's address (the click's own download, the start of a redirect), and once per click the
 // download that follows it under another address (#332): one whose referrer is the link's own
 // page (a bot check's page that sends to the file once its script ran, #1494), or, in the next
@@ -1336,28 +1482,46 @@ const bypass = new Map(); // address -> {at, tab, page, used}
 // download its page starts, stay the browser's that long; anything else only BYPASS_MS.
 const BYPASS_CHECK_MS = 60000;
 const BYPASS_MS = 10000;
-// The press and the click that follow it: page.js says the same Alt+click twice this close
+// The press and the click that follow it: page.js says the same bypass-key click twice this close
 // together, and only the first lets the browser's download through.
 const BYPASS_PRESS_MS = 2000;
+// Links clicked plainly, by address, kept as long as a bypass is: what such a click downloads is
+// MDM's, whatever bypass-key click on another link came before it (with Ctrl or Shift chosen,
+// every link opened in a new tab or window is one).
+const plainClicks = new Map(); // address -> {at}
+// The one form of a link's address `bypass` and `plainClicks` are kept and looked up by: without
+// its #part, which the browser leaves off the request or its redirects. The query stays, and any
+// encoded # in it.
+const clickKey = (url) => url.split("#", 1)[0];
 
-// `clicked`: the download is a link the user just clicked without Alt (Safari's `link`), never
-// one that follows an Alt+click.
+// `clicked`: the download is a link the user just clicked without the bypass key (Safari's `link`),
+// never one that follows a bypass-key click.
 function altClicked(item, url, first, clicked = false) {
   forget(bypass, BYPASS_CHECK_MS);
-  const exact = [item.url, url, first].map((u) => u && bypass.get(u)).find(Boolean);
+  forget(plainClicks, BYPASS_CHECK_MS);
+  const keys = [item.url, url, first].filter(Boolean).map(clickKey);
+  // When this download's link was last clicked plainly: only a bypass-key click after it counts.
+  const plainAt = Math.max(0, ...keys.map((k) => plainClicks.get(k)?.at || 0));
+  // One bypass click leaves one download to the browser: a used entry doesn't match again, so a
+  // normal click on the same link later is MDM's until the bypass key is held once more.
+  const exact = keys.map((k) => bypass.get(k)).find((b) => b && !b.used && b.at > plainAt);
   if (exact) {
     exact.used = true;
+    dbg("download-left", { why: "exact-url", ageMs: Date.now() - exact.at });
     return true;
   }
   if (clicked) return false;
   const ref = item.referrer || "";
   const now = Date.now();
   for (const [link, b] of bypass) {
-    if (b.used) continue;
+    if (b.used || b.at <= plainAt) continue;
     const soon = now - b.at <= BYPASS_MS;
     const tab = soon && Number.isInteger(item.tabId) && item.tabId >= 0 && item.tabId === b.tab;
-    if (tab || linkPage(ref, link) || (soon && (fromPage(ref, link) || fromPage(ref, b.page)))) {
+    const onLink = linkPage(ref, link);
+    const onPage = soon && (fromPage(ref, link) || fromPage(ref, b.page));
+    if (tab || onLink || onPage) {
       b.used = true;
+      dbg("download-left", { why: tab ? "same-tab" : onLink ? "link-page" : "from-page", ageMs: now - b.at });
       return true;
     }
   }
@@ -1413,7 +1577,9 @@ const MEDIA_TABS = 50;
 const URL_MAX = 8192;
 // A player's own fetch of a whole file is listed from this size (smaller ones are pieces).
 const FETCHED_MIN = 1 << 20;
-// Less than this of a single file, played by the page itself: a page's sound effect (mediaKind).
+// Less than this of a single file, played by the page itself: a page's sound effect (a click, a
+// voice-search chime: 6 kB on YouTube in Edge), never the button's (`pageSound`). The list shows
+// such files from MDM's own minimum instead once MDM has said it (`listedFrom`, #3572).
 const SOUND_MIN = 64 << 10;
 const MANIFEST = /\.(m3u8|mpd)(?:[?#]|$)/i;
 const SEGMENT_TYPE = /^(video\/mp2t|video\/iso\.segment|audio\/iso\.segment)$/;
@@ -1501,10 +1667,7 @@ function mediaKind(d) {
     const len = Number(headerOf(d, "content-length"));
     return len > MANIFEST_MAX ? null : { kind: "maybe", mime, size: 0 };
   }
-  // A page's own short sound (a click, a voice-search chime: 6 kB on YouTube in Edge), not media
-  // anyone came for: the list would show nothing else on a page whose video is streamed.
   const whole = Number(headerOf(d, "content-length"));
-  if (d.type === "media" && whole > 0 && whole < SOUND_MIN) return null;
   const typed = /^(video|audio)\//.test(mime) || mime === "application/ogg";
   const untyped = !mime || /^(application|binary)\/octet-stream$/.test(mime);
   if (!typed && !(ext && untyped)) return null;
@@ -1530,7 +1693,25 @@ function mediaKind(d) {
     if (d.statusCode === 200 && !range && !sliced && size >= SOUND_MIN && mime.startsWith("audio/")) return { kind: "audio", mime, size, ranged: true };
     return null;
   }
-  return { kind: audio ? "audio" : "video", mime, size };
+  // A file a page's <audio> or <video> played: its length (the whole file's, else this answer's),
+  // which the list holds against MDM's minimum (`listedFrom`, #3572).
+  const played = d.type === "media" ? size || (whole > 0 ? whole : 0) : 0;
+  return { kind: audio ? "audio" : "video", mime, size, ...(played ? { played } : {}) };
+}
+
+// A page's own short sound (`SOUND_MIN`): listed as MDM's minimum says, never offered by the
+// button as what the tab played (a chime is no video's sound).
+const pageSound = (it) => it.played > 0 && it.played < SOUND_MIN;
+
+// From what length the list shows a file a page's <audio> or <video> played (#3572): MDM's
+// Options → File types → "Don't take files smaller than", even 0, once MDM has said it;
+// SOUND_MIN while it hasn't (not installed, not reached yet, or another computer's MDM chosen,
+// whose minimum isn't known here), so a page's clicks and chimes stay out.
+async function listedFrom() {
+  // Another MDM chosen: rules stored before it (no `guessed` yet) aren't its own either.
+  if (await remoteTarget()) return SOUND_MIN;
+  const r = await currentRules().catch(() => null);
+  return r && !r.guessed ? Math.max(0, Number(r.minKb) || 0) * 1024 : SOUND_MIN;
 }
 
 const isStream = (it) => it.kind === "hls" || it.kind === "dash";
@@ -1542,12 +1723,35 @@ function folderOf(url) {
   return /^https?:\/\/[^/]+\/.+/i.test(dir) ? dir : null;
 }
 
+// A tab's list over MEDIA_MAX, cut in place: a page's own short sounds go first, the oldest first
+// (#3572: 60 pronunciations played on a dictionary's page never push its video out); then the
+// oldest of the rest, but each frame's first stream stays (the button sends it).
+function capMedia(items) {
+  while (items.length > MEDIA_MAX) {
+    let i = items.findIndex(pageSound);
+    if (i < 0) {
+      const firsts = new Set();
+      i = items.findIndex((it) => {
+        if (!isStream(it) || firsts.has(it.frameId)) return true;
+        firsts.add(it.frameId);
+        return false;
+      });
+    }
+    // Nothing may go without taking a frame's first stream: the cap gives way.
+    if (i < 0) break;
+    items.splice(i, 1);
+  }
+  return items;
+}
+
 function noteMedia(d, found, sent) {
   const tab = media.get(d.tabId) || { page: null, items: [] };
   const list = found.ranged ? (tab.ranged = tab.ranged || []) : tab.items;
   const old = list.find((it) => it.url === d.url);
   if (old) {
     if (found.size && !old.size) old.size = found.size;
+    // A later answer for more of it (a range first, the whole file after): the longest.
+    if (found.played > (old.played || 0)) old.played = found.played;
     if (sent) old.sent = sent;
     return;
   }
@@ -1556,7 +1760,7 @@ function noteMedia(d, found, sent) {
   const inStream = (it) => isStream(it) && folderOf(it.url) && d.url.startsWith(folderOf(it.url));
   if (!isStream(found) && found.kind !== "sub" && tab.items.some(inStream)) return;
   // `at`: when the tab first got it (#1092: what a feed's player loaded while a video played).
-  const item = { url: d.url, kind: found.kind, frameId: d.frameId || 0, mime: found.mime, size: found.size, at: Date.now(), ...(sent ? { sent } : {}) };
+  const item = { url: d.url, kind: found.kind, frameId: d.frameId || 0, mime: found.mime, size: found.size, at: Date.now(), ...(found.played ? { played: found.played } : {}), ...(sent ? { sent } : {}) };
   if (found.ranged) {
     // The newest RANGED_MAX, apart from the list (a feed's player fetches many).
     if (tab.items.some((it) => it.url === d.url)) return;
@@ -1573,18 +1777,7 @@ function noteMedia(d, found, sent) {
     return;
   }
   tab.items.push(item);
-  // Over the cap: the oldest go, but each frame's first stream stays (the button sends it).
-  while (tab.items.length > MEDIA_MAX) {
-    const firsts = new Set();
-    const i = tab.items.findIndex((it) => {
-      if (!isStream(it) || firsts.has(it.frameId)) return true;
-      firsts.add(it.frameId);
-      return false;
-    });
-    // Nothing may go without taking a frame's first stream: the cap gives way.
-    if (i < 0) break;
-    tab.items.splice(i, 1);
-  }
+  capMedia(tab.items);
   // The tab seen last goes last; the least recent ones go past MEDIA_TABS.
   media.delete(d.tabId);
   media.set(d.tabId, tab);
@@ -1842,7 +2035,7 @@ const mediaBack = session
           media.set(id, {
             ...kept,
             page: (now && now.page) || kept.page,
-            items: [...kept.items, ...fresh].slice(-MEDIA_MAX),
+            items: capMedia([...kept.items, ...fresh]),
             maybe: maybe.slice(-MAYBE_MAX),
             ranged: ranged.slice(-RANGED_MAX),
           });
@@ -1853,10 +2046,20 @@ const mediaBack = session
 
 // The stream a frame's player loaded first (its master playlist), else the tab's.
 function streamOf(sender) {
-  const list = ((sender.tab && media.get(sender.tab.id)) || { items: [] }).items.filter(isStream);
-  const mine = list.find((s) => s.frameId === sender.frameId);
-  return (mine || list[0] || {}).url || "";
+  const all = ((sender.tab && media.get(sender.tab.id)) || { items: [] }).items.filter(isStream);
+  // A playlist read as trick-play (I-frames only) is a player's hover preview, never the video:
+  // with nothing else there, no stream is known.
+  const list = all.filter((s) => !(s.info && s.info.frames));
+  const first = list.find((s) => s.frameId === sender.frameId) || list[0];
+  if (!first) return "";
+  // The master playlist that names it stands for it (every quality); another one is another video's.
+  const p = pathOf(first.url);
+  const master = list.find((s) => s !== first && s.info && !s.info.failed && s.info.children.includes(p));
+  return (master || first).url;
 }
+
+// How many playlists `streamFor` reads at most to find one that is no preview.
+const PREVIEWS_READ = 3;
 
 // The same for a player that plays from a blob: (asked by the button over it or the right-click
 // menu), reading the tab's possible manifests when no stream is known (#171): the frame's own
@@ -1868,6 +2071,15 @@ async function streamFor(sender) {
   const own = () => ((media.get(tabId) || { items: [] }).items.some((it) => isStream(it) && it.frameId === frameId));
   if (!own()) await sniffTab(tabId, new Set([frameId]));
   if (!own() && !streamOf(sender)) await sniffTab(tabId, null);
+  // Several streams there: the one that would go is read first, as a player's hover preview often
+  // loads before its video. A tab's only stream goes as it is, nothing more asked of its site.
+  const streams = ((media.get(tabId) || { items: [] }).items).filter(isStream);
+  for (let i = 0; i < PREVIEWS_READ && streams.length > 1; i++) {
+    const it = streams.find((s) => s.url === streamOf(sender));
+    if (!it || it.info || it.kind !== "hls") break;
+    it.info = await probe(it);
+    keepMedia();
+  }
   return streamOf(sender);
 }
 
@@ -1905,7 +2117,10 @@ function parseHls(text, base) {
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
     const value = l.slice(l.indexOf(":") + 1);
-    if (l.startsWith("#EXT-X-STREAM-INF:")) {
+    if (l.startsWith("#EXT-X-I-FRAMES-ONLY")) {
+      // A trick-play playlist (the player's hover preview): frames only, never the video.
+      info.frames = true;
+    } else if (l.startsWith("#EXT-X-STREAM-INF:")) {
       const h = Number((/x(\d+)$/.exec(hlsAttrs(value).RESOLUTION || "") || [])[1]);
       if (h) info.heights.push(h);
       const uri = lines.slice(i + 1).find((x) => x && !x.startsWith("#"));
@@ -2022,7 +2237,10 @@ async function mediaList(tabId) {
   }
   const out = [];
   const shown = [];
+  const from = await listedFrom();
   for (const it of tab.items) {
+    // Shorter than MDM's minimum (#3572).
+    if (it.played > 0 && it.played < from) continue;
     // A variant of a master playlist listed already: it names it, or (unread) the variant is in
     // its folder or below.
     const p = pathOf(it.url);
@@ -2054,6 +2272,8 @@ async function mediaList(tabId) {
       live: Boolean(info && info.live),
       // Protected: its manifest says so, or (unread) its frame's player has a DRM key system.
       drm: info ? info.drm : isStream(it) && frame.players.some((v) => v.drm),
+      // A page's own short sound (the popup still says why its video isn't listed).
+      ...(pageSound(it) ? { small: true } : {}),
     });
   }
   return out;
@@ -2230,6 +2450,8 @@ function playedCandidates(tab, frameId) {
   const out = [];
   for (const it of streams) {
     const info = it.info && !it.info.failed ? it.info : null;
+    // A trick-play playlist (the player's hover preview) is as long as its video, and never it.
+    if (info && info.frames) continue;
     const p = pathOf(it.url);
     // A variant (or a sound's playlist) of a master here: the master stands for it.
     if (streams.some((s) => s !== it && s.info && !s.info.failed && s.info.children.includes(p))) continue;
@@ -2250,10 +2472,13 @@ function playedCandidates(tab, frameId) {
       live,
       tracks: null,
       height: info && info.heights.length ? Math.max(...info.heights) : 0,
+      // A master playlist, and whether the tab loaded any playlist it names.
+      master: Boolean(info && info.children.length),
+      joined: Boolean(info) && streams.some((s) => s !== it && info.children.includes(pathOf(s.url))),
       drm: Boolean(info && info.drm),
     });
   }
-  for (const it of [...tab.items.filter((x) => mine(x) && !isStream(x)), ...(tab.ranged || []).filter(mine)].slice(-PLAYED_FILES)) {
+  for (const it of [...tab.items.filter((x) => mine(x) && !isStream(x) && !pageSound(x)), ...(tab.ranged || []).filter(mine)].slice(-PLAYED_FILES)) {
     const head = it.head && !it.head.failed ? it.head : null;
     out.push({
       url: it.url,
@@ -2364,7 +2589,19 @@ function playedChoice(cands, v) {
     const pool = streams.length ? streams : list;
     if (pool.length === 1) return pool[0];
     const tall = pool.filter((c) => c.height && c.height === v.height);
-    return tall.length === 1 ? tall[0] : null;
+    if (tall.length === 1) return tall[0];
+    // One master playlist, and right after it, in its folder, playlists it doesn't name while
+    // none it names was loaded: its own, their addresses changed on the way (signed anew, sent
+    // elsewhere), and it stands for them. Anything else may be another player's video: two
+    // players of a page load together too, and that is asked, never guessed.
+    const masters = streams.filter((c) => c.master);
+    if (masters.length === 1 && !masters[0].joined) {
+      const [m] = masters;
+      const folder = folderOf(m.url);
+      const its = (c) => c === m || (c.kind === m.kind && m.at > 0 && c.at >= m.at && c.at - m.at <= 1500 && folder && pathOf(c.url).startsWith(folder));
+      if (streams.every(its)) return m;
+    }
+    return null;
   };
   const ok = newestLoads(cands.filter(kindFits), v);
   const sure = ok.filter((c) => lengthFits(c) === "yes");
@@ -2381,6 +2618,42 @@ function playedChoice(cands, v) {
   return unsure.length ? { several: unsure.length } : {};
 }
 
+// The manifests of a frame's streams, each read once.
+const readStreams = (tab, frameId) =>
+  Promise.all(tab.items.filter((it) => it.frameId === frameId && isStream(it) && !it.info).map(async (it) => (it.info = await probe(it))));
+
+// What the page says of a player (video.js playedFacts), checked.
+function playerFacts(m) {
+  const num = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : 0);
+  return {
+    duration: num(m.duration),
+    live: m.live === true,
+    height: num(m.height),
+    audio: m.audio === true,
+    began: num(m.began),
+    nextBegan: num(m.nextBegan),
+    alone: m.alone === true,
+  };
+}
+
+// The stream of the video the button is over, on a page with several players (#3244: an X post and
+// the one it quotes, one frame, the quoted video's stream loaded first): the one as long as it
+// (`over`: video.js playedFacts). "" with one player or one stream, or when no length or more than
+// one says it: `streamFor`'s then, as before.
+async function streamOver(over, sender) {
+  const tabId = sender.tab && sender.tab.id;
+  const frameId = sender.frameId || 0;
+  const tab = media.get(tabId);
+  if (!over || over.alone !== false || !tab) return "";
+  if (tab.items.filter((it) => it.frameId === frameId && isStream(it)).length < 2) return "";
+  await readStreams(tab, frameId);
+  if (media.get(tabId) !== tab) return "";
+  keepMedia();
+  const v = playerFacts(over);
+  const { pick } = playedChoice(playedCandidates(tab, frameId).filter((c) => c.stream), v);
+  return pick && pick.duration > 0 && v.duration > 0 ? pick.url : "";
+}
+
 // The button's question when the page's look-up found nothing (video.js playedLook): what the
 // tab played for the video under it, from that video's frame. {played: {url, stream, ext, size,
 // height, duration}}, {several: n}, or {}.
@@ -2394,26 +2667,16 @@ async function videoPlayed(m, sender) {
   const tab = media.get(tabId);
   if (!tab) return {};
   const mine = (it) => it.frameId === frameId;
-  const files = [...tab.items.filter((x) => mine(x) && !isStream(x)), ...(tab.ranged || []).filter(mine)].slice(-PLAYED_FILES);
+  const files = [...tab.items.filter((x) => mine(x) && !isStream(x) && !pageSound(x)), ...(tab.ranged || []).filter(mine)].slice(-PLAYED_FILES);
   await Promise.all([
-    ...tab.items.filter((it) => mine(it) && isStream(it) && !it.info).map(async (it) => (it.info = await probe(it))),
+    readStreams(tab, frameId),
     ...files
       .filter((it) => !it.head)
       .map(async (it) => (it.head = (mp4Like(it) && (await mp4Head((start, len) => bytesAt(it.url, start, len)))) || { failed: true })),
   ]);
   if (media.get(tabId) !== tab) return {};
   keepMedia();
-  const num = (x) => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : 0);
-  const v = {
-    duration: num(m.duration),
-    live: m.live === true,
-    height: num(m.height),
-    audio: m.audio === true,
-    began: num(m.began),
-    nextBegan: num(m.nextBegan),
-    alone: m.alone === true,
-  };
-  const r = playedChoice(playedCandidates(tab, frameId), v);
+  const r = playedChoice(playedCandidates(tab, frameId), playerFacts(m));
   if (r.several) return { several: r.several };
   if (!r.pick) return {};
   const c = r.pick;
@@ -3274,8 +3537,8 @@ function weTransferWorkerOnly(...urls) {
 
 // The file name to offer the app the download under (`{name}`), or why Options leave it to
 // the browser (`{left, name}`), or null: the browser keeps it and there is nothing to say (not a
-// web address, paused, Alt held, a form that can't be posted again, MDM not reached).
-// `clicked`: a link just clicked without Alt (Safari's `link`, see `altClicked`).
+// web address, paused, the bypass key held, a form that can't be posted again, MDM not reached).
+// `clicked`: a link just clicked without the bypass key (Safari's `link`, see `altClicked`).
 async function candidate(item, url, clicked = false) {
   if (!/^https?:/i.test(url)) return null; // blob:, data:, file: stay the browser's
   const { paused } = await ext.storage.local.get({ paused: false });
@@ -3283,7 +3546,7 @@ async function candidate(item, url, clicked = false) {
   const first = firstUrl(item);
   const page = pageForSiteRules(item, first, url);
   if (await onPausedSite(item, first, url, page)) return null; // the popup's "Pause on this site" (#2741)
-  if (altClicked(item, url, first, clicked) || postOf(first) === null) return null; // Alt; a form not to post again
+  if (altClicked(item, url, first, clicked) || postOf(first) === null) return null; // the bypass key; a form not to post again
   if (DRIVE_PRINT_PDF.test(first) || DRIVE_PRINT_PDF.test(url)) return null;
   if (colabRuntimeProxy(first, url)) return null;
   if (telegramWebStream(first, url)) return null;
@@ -3347,7 +3610,7 @@ async function offer(item, url, name, nameGuessed = false) {
 }
 
 // Safari: a link clicked in a page (page.js) that may be a download, offered as the browser's own
-// downloads are: through `candidate` (Options' rules, Alt, pause) then `offer`. `{taken: true}`
+// downloads are: through `candidate` (Options' rules, the bypass key, pause) then `offer`. `{taken: true}`
 // when the app took it; else page.js lets the click go on, so nothing is lost. The link's file
 // name is its `download` attribute's (`name`), else its address's (Safari names a download only
 // when it starts, which is too late).
@@ -3404,14 +3667,41 @@ ext.tabs.onCreated.addListener((tab) => {
   newTabs.set(tab.id, { at: Date.now() });
 });
 
+// Run in a tab: whether it still shows the blank page a new tab starts on, with nothing in it. A
+// page can fill a window it opened (its own form, "Please wait..."): the browser goes on calling
+// that tab about:blank. Styles and <meta> don't count: other extensions put theirs in blank pages.
+function blankDocument() {
+  if (location.href !== "about:blank") return false;
+  if (document.querySelector(":not(html, head, body, style, link, meta)")) return false;
+  return !(document.body && document.body.textContent.trim());
+}
+
+// Whether tab `tabId` was opened for a download only: its document says so, since its address
+// can't (#3601: a window a page filled is about:blank too, and a form may post to its page's own
+// address). A tab that can't be asked, or doesn't answer, may be a page's: false.
+async function onlyForDownload(tabId) {
+  const ask = async (when) => {
+    const [found] = await withTimeout(ext.scripting.executeScript({ target: { tabId }, func: blankDocument, ...when }), 3000);
+    return Boolean(found && found.result === true);
+  };
+  try {
+    // At once: a blank tab whose load was stopped may never count as loaded.
+    return await ask({ injectImmediately: true });
+  } catch {
+    // Firefox before 128 doesn't know `injectImmediately` and refuses the call.
+    return ask({}).catch(() => false);
+  }
+}
+
 async function closeLeftTab(urls) {
   forget(newTabs, 10000);
   for (const id of newTabs.keys()) {
     try {
       const tab = await ext.tabs.get(id);
       const at = tab.pendingUrl || tab.url || "";
-      // Only a tab opened for the download's own address (never a new tab the user opened).
-      if (urls.includes(at)) {
+      // Only a tab opened for the download's own address (never a new tab the user opened), and
+      // never one that shows a page.
+      if (urls.includes(at) && (await onlyForDownload(id))) {
         newTabs.delete(id);
         await ext.tabs.remove(id);
       }
@@ -3574,7 +3864,7 @@ if (SAFARI) {
 // Options → General in the app: also take the listed types the browser shows or plays when a
 // link leads to one, or a page shows one in a frame, an <embed> or an <object> (a course's PDF,
 // #1087). Chromium: a session rule marks such answers as attachments, so they come down the
-// download path above (where the rules and Alt apply). Firefox: taken from the answer as a
+// download path above (where the rules and the bypass key apply). Firefox: taken from the answer as a
 // download is (`headersReceived`), else it opens. A file a page's script fetches (its own PDF
 // viewer reading it, then showing what it read) stays the page's: taken, the page would get
 // nothing and say the file failed to load.
@@ -3595,6 +3885,9 @@ const OPENED = {
   WMV: ["video/x-ms-wmv"],
   AVI: ["video/x-msvideo", "video/avi"],
   MKV: ["video/x-matroska"],
+  WEBM: ["video/webm"],
+  FLAC: ["audio/flac", "audio/x-flac"],
+  OPUS: ["audio/opus"],
 };
 // Drive opens an inline PDF here for its Print command. Keep the response in the viewer
 // before Chromium can turn it into an attachment, and through the normal capture callbacks.
@@ -3870,14 +4163,16 @@ function answerFile(d) {
 // one of them becomes after the browser's dialog is left to the browser (asked once).
 const decided = new Map();
 
-// A tab opened for the download only (a link opened in a new tab or window), closed with it.
+// A tab opened for the download only (a link opened in a new tab or window), closed with it;
+// never a window a page uses for itself (`onlyForDownload`).
 async function closeDownloadTab(tabId, urls) {
   forget(newTabs, 10000);
   if (!(tabId >= 0) || !newTabs.has(tabId)) return;
   try {
     const tab = await ext.tabs.get(tabId);
-    const at = tab.url || "";
-    if (at === "about:blank" || urls.includes(at)) {
+    // Firefox gives a blank tab no address (that takes the "tabs" permission): its document tells.
+    const at = tab.url || "about:blank";
+    if ((at === "about:blank" || urls.includes(at)) && (await onlyForDownload(tabId))) {
       newTabs.delete(tabId);
       await ext.tabs.remove(tabId);
     }
@@ -3949,7 +4244,8 @@ function createMenus() {
 // links come too (#2676): Link grabber lists them beside the web links, each torrent once.
 function pageLinks(selectedOnly) {
   const ok = (h) => /^(https?|ftps?|ftpes):|^magnet:\?/i.test(h);
-  let anchors = [...document.querySelectorAll("a[href]")];
+  // `*|`: an SVG link may have its address in xlink:href only, which plain [href] doesn't match.
+  let anchors = [...document.querySelectorAll("a[*|href]")];
   if (selectedOnly) {
     const sel = getSelection();
     anchors = sel.rangeCount ? anchors.filter((a) => sel.containsNode(a, true)) : [];
@@ -3957,9 +4253,19 @@ function pageLinks(selectedOnly) {
   const seen = new Set();
   const links = [];
   for (const a of anchors) {
-    if (ok(a.href) && !seen.has(a.href)) {
-      seen.add(a.href);
-      links.push(a.href);
+    // An SVG anchor's href is an SVGAnimatedString, not an absolute URL: its baseVal is the
+    // href attribute, or xlink:href without one.
+    let href = a.href;
+    if (typeof href !== "string") {
+      try {
+        href = new URL(href.baseVal, a.baseURI).href;
+      } catch {
+        continue;
+      }
+    }
+    if (ok(href) && !seen.has(href)) {
+      seen.add(href);
+      links.push(href);
     }
   }
   for (const m of document.querySelectorAll("video[src], audio[src], source[src]")) {
@@ -4059,18 +4365,18 @@ function pageImages(selectedOnly = false) {
     }
   }
   // Links straight to a picture (a gallery's thumbnail linking to its full size): by the
-  // address's file extension, their size unknown.
+  // address's file extension, their size unknown. SVG links too, as in pageLinks.
   const IMAGE = /\.(jpe?g|jfif|pjpeg|png|apng|gif|webp|avif|bmp|svg|tiff?|ico|heic|heif|jxl)$/i;
-  for (const a of document.querySelectorAll("a[href]")) {
+  for (const a of document.querySelectorAll("a[*|href]")) {
     if (!picked(a)) continue;
-    let path = "";
+    let link;
     try {
-      path = new URL(a.href).pathname;
+      link = new URL(typeof a.href === "string" ? a.href : a.href.baseVal, a.baseURI);
     } catch {
       continue;
     }
-    if (!IMAGE.test(path)) continue;
-    const u = abs(a.href);
+    if (!IMAGE.test(link.pathname)) continue;
+    const u = abs(link.href);
     if (u && web(u) && !found.has(u)) found.set(u, { url: u, w: 0, h: 0, type: "", link: true });
   }
   return [...found.values()];
@@ -4237,9 +4543,96 @@ async function sendLinks(message) {
   return { ok: true, parts: parts.length, left: left.length };
 }
 
+// ---- addresses written as text (#3321) -----------------------------------------------------
+
+// The selected text, read in the page: a text field's selected part (never a password), else the
+// page's selection, whole and with its line breaks. Self-contained: it runs in the page.
+function selectedText() {
+  let el = document.activeElement;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+  if (el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && el.type !== "password")) && el.selectionEnd > el.selectionStart) {
+    return el.value.slice(el.selectionStart, el.selectionEnd);
+  }
+  return String(getSelection() || "");
+}
+
+// The web, FTP and magnet addresses written in `text`, each once, in order. What ends one is what
+// ends it in a copied text (the app's transfer.rs, `address_len` and `trim_address`), and also a
+// forum's closing tag ([/url]) and a comma or semicolon before another address. An address shown
+// shortened ("https://x.test/abc…") leads nowhere: left out. `cut`: the text may stop in the
+// middle of an address, so one it ends in is left out too.
+function textAddresses(text, cut = false) {
+  const found = new Set();
+  const start = /(blob:)?((?:https?|ftps?|ftpes):\/\/|magnet:\?)/gi;
+  const starts = /^(?:https?:|ftps?:|ftpes:|magnet:)/i;
+  const ends = /[\s\x00-\x1f\x7f"'<>`{}|\\^“”‘’«»‹›「」『』（）【】《》〈〉，。、；：！？…]/;
+  // Characters without a width, which pages put in long words to let them break.
+  const unseen = /[\u00ad\u200b\u2060\ufeff]/;
+  for (let m; (m = start.exec(text)); ) {
+    const from = m.index + (m[1] || "").length;
+    let end = from + m[2].length;
+    let round = 0;
+    let square = 0;
+    for (; end < text.length; end++) {
+      const c = text[end];
+      if (c === "(") round++;
+      else if (c === ")" && --round < 0) break;
+      else if (c === "[" && text[end + 1] === "/") break;
+      else if (c === "[") square++;
+      else if (c === "]" && --square < 0) break;
+      else if (ends.test(c) && !unseen.test(c)) break;
+      else if ((c === "," || c === ";" || unseen.test(c)) && starts.test(text.slice(end + 1, end + 8))) break;
+    }
+    start.lastIndex = end;
+    // A blob: address is the page's own memory, not its site's file.
+    if (m[1] || text[end] === "…" || (cut && end === text.length)) continue;
+    let url = text.slice(from, end).replace(new RegExp(unseen, "g"), "").replace(/&amp;/g, "&");
+    if (/\.{3}$/.test(url)) continue;
+    url = url.replace(/[.,;:!?]+$/, "");
+    // Markdown's closing ** or __, when it opened right before.
+    const mark = text[from - 1];
+    if (mark === "*" || mark === "_" || mark === "~") {
+      while (url.endsWith(mark)) url = url.slice(0, -1);
+      url = url.replace(/[.,;:!?]+$/, "");
+    }
+    if (/^magnet:/i.test(url)) {
+      // A torrent's only (its hash), as the app takes them.
+      if (/[?&]xt(?:\.\d+)?=urn:bt[im]h:[a-z0-9]/i.test(url)) found.add(url);
+      continue;
+    }
+    try {
+      const u = new URL(url);
+      if (/[^.]/.test(u.hostname)) found.add(u.href);
+    } catch {
+      // Not an address after all ("https://" alone).
+    }
+  }
+  return [...found];
+}
+
+// From this many characters on, the browser's own copy of the selected text (info.selectionText)
+// is taken as possibly cut: a browser may cap it, and doesn't say so.
+const SELECTION_CUT = 1000;
+
+// The addresses written in the selection the menu was opened on, in its frame. The page's own
+// text first: the browser's copy may be cut, and has no line breaks. The copy is for a selection
+// the script can't read (a page closed to extensions, a closed shadow root).
+async function selectedAddresses(info, tab) {
+  let text = "";
+  try {
+    const [res] = await ext.scripting.executeScript({ target: { tabId: tab.id, frameIds: [info.frameId || 0] }, func: selectedText });
+    text = (res && typeof res.result === "string" && res.result) || "";
+  } catch {
+    // The browser's copy below.
+  }
+  if (text.trim()) return textAddresses(text);
+  const copy = info.selectionText || "";
+  return textAddresses(copy, copy.length >= SELECTION_CUT);
+}
+
 // When the user asked and it couldn't be done: the help page's section opens beside (a link
 // MDM refused has none of its own: the connection's).
-const SECTIONS = ["not-installed", "forbidden", "not-running", "host-failed", "too-large", "update-app", "options"];
+const SECTIONS = ["not-installed", "forbidden", "not-running", "host-failed", "too-large", "update-app", "options", "no-links"];
 function explain(why) {
   const at = SECTIONS.includes(why) ? why : "host-failed";
   ext.tabs.create({ url: `${HELP}#${at}` }).catch(() => {});
@@ -4324,6 +4717,7 @@ async function menuClicked(info, tab) {
     } catch {
       // A page extensions may not read (the browser's own, a store).
     }
+    if (info.menuItemId === "mdm-selected" && !links.length) links = await selectedAddresses(info, tab);
     // #1781: the pictures located on the page (its <img>, in every frame; Download selected
     // links: those in the selection), found as the popup's Find images finds them (no size or
     // type left out), after the links and marked (`pageImages`): Link grabber hides them until
@@ -4341,7 +4735,10 @@ async function menuClicked(info, tab) {
     const listed = new Set(links.map(bare));
     const found = await tabImages(tab.id, info.menuItemId === "mdm-selected" ? info.frameId || 0 : null);
     const images = found.images.filter((i) => !i.link && !listed.has(i.url)).map((i) => i.url);
-    if (!links.length && !images.length) return;
+    if (!links.length && !images.length) {
+      explain("no-links");
+      return;
+    }
     const cookies = (await remoteTarget()) ? "" : await cookieHeader(info.pageUrl, { incognito, storeId });
     const reply = await download("links", { links: [...links, ...images], ...(images.length ? { pageImages: images } : {}), referrer: info.pageUrl, cookies, private: incognito });
     // Sent, but a link longer than a whole message was left out: the help page says so.
@@ -4600,7 +4997,7 @@ async function videoTarget(m, page, sender) {
   // (`video-played`): goes as its `src`, a feed's or a post's too, with the page's title (the
   // only one there is for it).
   const played = playedItem(tab.id, m.played, sender.frameId || 0);
-  const src = file || (played ? played.url : "") || (post || feed || embedded ? "" : await streamFor(sender));
+  const src = file || (played ? played.url : "") || (post || feed || embedded ? "" : (await streamOver(m.over, sender)) || (await streamFor(sender)));
   if (!named && !src) return null;
   const own = named || page;
   return {
@@ -4744,6 +5141,8 @@ async function videoPick(m, sender) {
       ...(typeof m.subAuto === "boolean" ? { subAuto: m.subAuto } : {}),
       // The menu's Subtitles only (#2731).
       ...(m.subsOnly === true ? { subsOnly: true } : {}),
+      // Its Thumbnail only (#3524).
+      ...(m.thumbOnly === true ? { thumbOnly: true } : {}),
     },
     private: Boolean(tab.incognito),
   });
@@ -4809,22 +5208,44 @@ async function pageMessage(m, sender) {
   if (m.type === "magnet" && typeof m.url === "string") {
     return magnet(m.url, page || "", Boolean(tab.incognito));
   }
-  // Safari's page.js, at each page: the rules it holds links by, refreshed when old (see `link`).
+  // page.js asks when a key that may be the bypass key goes down (and Safari's at each page):
+  // Options changed in the app apply to the click that follows. The answer carries the rules so
+  // the page learns them at once, not only through storage.
   if (m.type === "rules") {
-    const r = await storedRules();
-    if ((!r || Date.now() - r.at > 60000) && Date.now() - rulesAskedAt > 60000) {
-      rulesAskedAt = Date.now();
-      refreshRules().catch(() => {});
+    // A page returning from being away is answered from the host if the stored copy is older than
+    // RULES_AWAY_MS (or the background's away flag is set); a recently refreshed copy stands.
+    // Traced here so the page's request is visible in the worker console too (page.js's logs go
+    // to the web page's DevTools console).
+    dbg("rules-question", { away: m.away === true });
+    const r = await refreshRulesSoon(m.away === true ? RULES_AWAY_MS : RULES_MAX_AGE_MS);
+    return r ? { ok: true, rules: r } : { ok: true };
+  }
+  // The bypass key held on a link: as the button went down, and at the click (page.js).
+  if (m.type === "bypass" && typeof m.url === "string") {
+    // `held`: the page didn't know the chosen key yet, and says which were down.
+    if (Array.isArray(m.held)) {
+      const r = await storedRules();
+      if (!m.held.includes((r && r.bypassKey) || "Alt")) return { ok: true };
     }
+    // The same press says itself twice (`press` as the button goes down, then the click, whose
+    // download may have come between them); another press on the same link, a double-click's
+    // second too, is a new one, and lets its own download through.
+    const link = clickKey(m.url);
+    const was = bypass.get(link);
+    const samePress = m.press !== true && was && Date.now() - was.at < BYPASS_PRESS_MS;
+    plainClicks.delete(link);
+    bypass.set(link, { at: Date.now(), tab: tab.id, page: page || "", used: Boolean(samePress && was.used) });
+    dbg("bypass-message", { samePress: Boolean(samePress), tab: tab.id });
     return { ok: true };
   }
-  // Alt held on a link: as the button went down, and at the click (page.js).
-  if (m.type === "bypass" && typeof m.url === "string") {
-    // The same press says itself twice (button down, then click); a later Alt+click on the
-    // same link is a new one, and lets its own download through.
-    const was = bypass.get(m.url);
-    const samePress = was && Date.now() - was.at < BYPASS_PRESS_MS;
-    bypass.set(m.url, { at: Date.now(), tab: tab.id, page: page || "", used: Boolean(samePress && was.used) });
+  // A plain click on a link: its download is MDM's. A bypass still pending on the link (a bot
+  // check's) ends, and one pending on another link doesn't take the download (`altClicked`).
+  if (m.type === "plain-click" && typeof m.url === "string") {
+    const link = clickKey(m.url);
+    bypass.delete(link);
+    forget(plainClicks, BYPASS_CHECK_MS);
+    plainClicks.set(link, { at: Date.now() });
+    dbg("plain-click", { tab: tab.id });
     return { ok: true };
   }
   if (m.type === "video" && page) {
@@ -4894,14 +5315,17 @@ async function pageMessage(m, sender) {
 
 async function popupMessage(m) {
   if (m.type === "state") {
-    const r = await refreshRules();
+    // Asked as the popup opens: right after the browser's start, the start's own question may be
+    // older than a setting just changed in MDM.
+    const r = await refreshRules(true);
     const { paused } = await ext.storage.local.get({ paused: false });
     const s = await readStatus();
     const { declined } = await ext.storage.local.get({ declined: null });
     const remote = await remoteTarget();
     const remotes = (await readRemotes()).map((x) => x.url);
-    if (remote) return { connected: true, why: null, remote: remote.url, remotes, version: VERSION, paused, declined };
-    return { connected: Boolean(r) && (!s.why || s.why === "update-app"), why: s.why, app: s.app, remote: null, remotes, version: VERSION, paused, declined };
+    const bypassKey = cleanBypassKey(r && r.bypassKey);
+    if (remote) return { connected: true, why: null, remote: remote.url, remotes, version: VERSION, paused, declined, bypassKey };
+    return { connected: Boolean(r) && (!s.why || s.why === "update-app"), why: s.why, error: s.error || "", app: s.app, remote: null, remotes, version: VERSION, paused, declined, bypassKey };
   }
   if (m.type === "remote-pair" && typeof m.url === "string" && typeof m.code === "string") return remotePair(m.url, m.code);
   if (m.type === "remote-select" && typeof m.url === "string") return remoteSelect(m.url);
@@ -4924,13 +5348,13 @@ async function popupMessage(m) {
   }
   if (m.type === "exclude-site" && typeof m.host === "string" && m.host) {
     const reply = await native({ excludeSite: m.host });
-    await refreshRules();
+    await refreshRules(true);
     return { ok: Boolean(reply.ok) };
   }
   // The popup's Undo (#404): the site taken off the excluded sites again, as it was added.
   if (m.type === "include-site" && typeof m.host === "string" && m.host) {
     const reply = await native({ includeSite: m.host });
-    await refreshRules();
+    await refreshRules(true);
     return { ok: Boolean(reply.ok) };
   }
   // Are this site's downloads left to the browser by Options' excluded sites (#404), and is it
@@ -4955,7 +5379,8 @@ async function popupMessage(m) {
       // Why the list is empty, when there's more to say than "nothing yet": this copy keeps the
       // video button off the site, or the player streams pieces (blob:) no address can name.
       keptOff: Boolean(tab && videoKeptOff(tab.url)),
-      streamed: !list.length && (await playsStream(m.tab)),
+      // A page's own short sounds listed alone (#3572, MDM's minimum at 0) don't stand for it.
+      streamed: list.every((x) => x.small) && (await playsStream(m.tab)),
     };
   }
   if (m.type === "media-download" && Number.isInteger(m.tab) && typeof m.url === "string") {

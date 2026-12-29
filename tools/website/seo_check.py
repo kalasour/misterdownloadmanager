@@ -152,7 +152,7 @@ class Reader(HTMLParser):
             if rel == "canonical":
                 p.canonical = a.get("href", "")
             elif rel == "alternate" and a.get("hreflang"):
-                p.hreflang[a["hreflang"]] = a.get("href", "")
+                p.hreflang[a["hreflang"].lower()] = a.get("href", "")
         elif tag == "h1":
             p.h1 += 1
         elif tag == "img":
@@ -335,7 +335,17 @@ def read_sitemaps(out: Path, site: str) -> tuple[dict[str, str], list[str]]:
     idx = out / "sitemap.xml"
     if not idx.is_file():
         return urls, ["sitemap.xml missing"]
-    root = ET.parse(idx).getroot()
+
+    def read_root(path: Path) -> ET.Element | None:
+        try:
+            return ET.parse(path).getroot()
+        except (ET.ParseError, LookupError, OSError, ValueError) as exc:
+            probs.append(f"{path.name}: cannot read sitemap XML: {exc}")
+            return None
+
+    root = read_root(idx)
+    if root is None:
+        return urls, probs
     maps = []
     if root.tag == f"{SM}sitemapindex":
         for s in root.findall(f"{SM}sitemap"):
@@ -349,7 +359,13 @@ def read_sitemaps(out: Path, site: str) -> tuple[dict[str, str], list[str]]:
         maps.append(idx)
     today = datetime.date.today()
     for m in maps:
-        for u in ET.parse(m).getroot().findall(f"{SM}url"):
+        doc = root if m == idx else read_root(m)
+        if doc is None:
+            continue
+        if doc.tag != f"{SM}urlset":
+            probs.append(f"{m.name}: expected a sitemap urlset, got {doc.tag}")
+            continue
+        for u in doc.findall(f"{SM}url"):
             loc = u.findtext(f"{SM}loc", "")
             if not loc.startswith(site):
                 probs.append(f"{m.name}: {loc} is not on {site}")
@@ -397,6 +413,8 @@ def audit(out: Path = OUT, site: str = SITE) -> Report:
     _FILES.pop(out, None)
     pages = read_pages(out)
     indexable = {k: p for k, p in pages.items() if not p.noindex and not p.refresh}
+    page_urls = {site + path for path in indexable}
+    language_tags = {code: tag.lower() for code, tag, *_ in [sitei18n.ENGLISH, *sitei18n.LANGS]}
     r.pages = len(pages)
     by_lang_title: dict[str, Counter] = defaultdict(Counter)
     by_lang_desc: dict[str, Counter] = defaultdict(Counter)
@@ -423,14 +441,16 @@ def audit(out: Path = OUT, site: str = SITE) -> Report:
                 f"{path} lacks {[k for k in need if not p.og.get(k)]}")
         r.check("Open Graph url = canonical", p.og.get("og:url") == p.canonical, path)
         img = p.og.get("og:image", "")
-        r.check("Open Graph image is a built file", img.startswith(site) and exists(out, urlsplit(img).path), f"{path}: {img}")
+        r.check("Open Graph image is a built file", img.startswith(site + "/") and exists(out, urlsplit(img).path), f"{path}: {img}")
         r.check("Twitter card", bool(p.twitter.get("twitter:card")), path)
         r.check("h1: exactly one", p.h1 == 1, f"{path} ({p.h1})")
         r.check("images: alt attribute", p.imgs_no_alt == 0, f"{path} ({p.imgs_no_alt} of {p.imgs})")
         if p.hreflang:
-            bad = [h for h in p.hreflang.values() if not (h.startswith(site) and exists(out, urlsplit(h).path))]
+            bad = [h for h in p.hreflang.values() if h not in page_urls]
             r.check("hreflang: every alternate is a page", not bad, f"{path}: {bad[:3]}")
-            r.check("hreflang: x-default and itself", "x-default" in p.hreflang and p.canonical in p.hreflang.values(), path)
+            # x-default points at the English page even when its own en link is missing.
+            own = p.hreflang.get(language_tags[p.lang])
+            r.check("hreflang: x-default and itself", "x-default" in p.hreflang and own == p.canonical, path)
         broken, anchors = [], []
         for href in p.links:
             t = target_of(html.unescape(href), path, site)

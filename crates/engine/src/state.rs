@@ -62,6 +62,11 @@ pub struct ResumeState {
     /// through it, on one connection.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub browser_like: bool,
+    /// The link was refused, and `final_url` is where the browser's own download of it ended
+    /// (`Options::browser_final`): a resume, in another session too, asks there with the headers
+    /// the browser sent (its Referer), as the download did (#3298).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub at_browser_final: bool,
     /// The file's host is asked over one IP family only, IPv4 (true) or IPv6: it refused the
     /// link with 403 over the other one (#1660, a link signed for one family's address). A
     /// resume in another session asks over it too.
@@ -72,6 +77,16 @@ pub struct ResumeState {
     /// session, asks so too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_cap: Option<u64>,
+    /// The way to `final_url` was HTTPS somewhere: a resume, which asks there at once, keeps a
+    /// site rule's sign-in from plain HTTP as the first run did (`ruleheaders::for_connection`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub came_over_https: bool,
+    /// Where the bytes on disk came from, or whose copy was found to be theirs: the address that
+    /// answered, after redirects. Whoever gives the download a new address changes `url` and
+    /// `final_url` and leaves this: a resume then knows the copy there hasn't been told for the
+    /// same file yet (`Ctx::vouched`). None in a state from before it was kept: not known either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_from: Option<Url>,
 }
 
 impl ResumeState {
@@ -79,6 +94,7 @@ impl ResumeState {
         ResumeState {
             version: VERSION,
             url,
+            bytes_from: Some(final_url.clone()),
             final_url,
             dest,
             size,
@@ -92,8 +108,10 @@ impl ResumeState {
             asked_as_own: false,
             final_get: false,
             browser_like: false,
+            at_browser_final: false,
             ipv4: None,
             request_cap: None,
+            came_over_https: false,
         }
     }
 
@@ -124,7 +142,7 @@ impl ResumeState {
         segments: Vec<SavedSegment>,
         part: &File,
     ) -> io::Result<()> {
-        part.sync_data()?;
+        crate::disk::flush_data(part)?;
         self.segments = segments;
         self.write(path)
     }
@@ -140,6 +158,14 @@ impl ResumeState {
             std::fs::create_dir_all(dir)?;
         }
         craft_atomic::atomic_write(path, &json)
+    }
+
+    /// The download goes on from `url`, another address of the same file: how the old one was
+    /// reached says nothing about it.
+    pub fn go_on_from(&mut self, url: Url) {
+        self.final_url = url.clone();
+        self.url = url;
+        self.came_over_https = false;
     }
 
     /// Bytes already on disk.
@@ -191,6 +217,11 @@ pub struct Validators {
     /// `If-Range`, and an answer is taken only under one of these dates or `last_modified`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub same_dates: Vec<String>,
+    /// The same for copies under ETags of their own (#3486, #3535: a CDN whose edge servers each
+    /// keep their own copy, with an ETag and a date of its own): their bytes were compared with
+    /// the download's own copy's and found the same. An answer under one of these is taken.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub same_etags: Vec<String>,
 }
 
 impl Validators {
@@ -236,17 +267,49 @@ impl Validators {
         same
     }
 
+    /// Whether the marks of two answers say one copy: the same digest, else the same ETag, else
+    /// the same date when one of the two has no ETag. Marks that aren't there say nothing.
+    pub(crate) fn same_copy(&self, theirs: &Validators) -> bool {
+        if let Some(same) = self.same_digest(&theirs.digests) {
+            return same;
+        }
+        match (&self.etag, &theirs.etag) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.last_modified.is_some() && self.last_modified == theirs.last_modified,
+        }
+    }
+
     /// The `If-Range` value for a request to `host`: the ETag only to the host that issued it,
-    /// else the date; none once copies under other dates are known to be the same file
-    /// (`same_dates`), which an `If-Range` by one date would have answered in full.
+    /// else the date; none once copies under other validators are known to be the same file
+    /// (`same_dates`, `same_etags`), which an `If-Range` by one of them would have answered in
+    /// full.
     pub fn if_range(&self, host: Option<&str>) -> Option<&str> {
-        if !self.same_dates.is_empty() {
+        if self.by_copies() {
             return None;
         }
+        self.own_validator(host)
+    }
+
+    /// The validator of the download's own copy for a request to `host`, as [`Self::if_range`]
+    /// would send it before any other copy was found the same.
+    pub fn own_validator(&self, host: Option<&str>) -> Option<&str> {
         self.etag
             .as_deref()
             .filter(|_| self.etag_host.as_deref() == host)
             .or(self.last_modified.as_deref())
+    }
+
+    /// Whether other copies of the file were found the same by their bytes: ranges are then
+    /// asked without `If-Range`, and an answer is taken only from a known copy.
+    pub fn by_copies(&self) -> bool {
+        !self.same_dates.is_empty() || !self.same_etags.is_empty()
+    }
+
+    /// Whether `etag` is the download's own copy's or one of the copies found the same
+    /// (`same_etags`).
+    pub fn knows_etag(&self, etag: &str) -> bool {
+        let etag = etag.trim();
+        self.etag.as_deref() == Some(etag) || self.same_etags.iter().any(|e| e == etag)
     }
 
     /// Whether `date` (a Last-Modified) is the download's own copy's or one of the copies found
@@ -278,7 +341,7 @@ impl Validators {
 }
 
 /// `"…"` without inner quotes (a weak `W/"…"` or an unquoted value is not).
-fn is_strong_etag(e: &str) -> bool {
+pub(crate) fn is_strong_etag(e: &str) -> bool {
     e.len() >= 2 && e.starts_with('"') && e.ends_with('"') && !e[1..e.len() - 1].contains('"')
 }
 
@@ -596,6 +659,54 @@ mod migrate_tests {
 mod tests {
     use super::*;
 
+    /// A download of 1000 bytes with 400 of them written and none claimed yet, its progress saved
+    /// while the disk answers a flush with the system's error `code`: what saving said, what the
+    /// state in memory claims, and what the resume file on the disk claims (None: not written).
+    fn saved_when_a_flush_answers(code: i32) -> (io::Result<()>, u64, Option<u64>) {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("file.zip");
+        let part = create_part(&dest, 1000).unwrap();
+        let url = Url::parse("http://127.0.0.1/file.zip").unwrap();
+        let mut state =
+            ResumeState::new(url.clone(), url, dest.clone(), 1000, Validators::default());
+        let progress = vec![SavedSegment {
+            start: 0,
+            cursor: 400,
+            end: 1000,
+        }];
+        let path = state_path(&dest);
+        let said = crate::disk::refused::with(code, || state.save(&path, progress, &part));
+        let on_disk = path
+            .exists()
+            .then(|| ResumeState::load(&path).unwrap().downloaded());
+        (said, state.downloaded(), on_disk)
+    }
+
+    /// #3252: an SMB share on macOS answers the full flush (F_FULLFSYNC) with ENOTSUP, 45. The
+    /// share's own plain flush is used and the progress is saved, instead of the download
+    /// stopping with "Operation not supported".
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn a_share_without_the_full_flush_still_saves_progress() {
+        let (said, claimed, on_disk) = saved_when_a_flush_answers(45);
+        said.expect("the plain flush worked, so progress is saved");
+        assert_eq!((claimed, on_disk), (400, Some(400)));
+    }
+
+    /// A disk that really fails (EIO, 5) or is full (28 on Unix) still stops the download, and
+    /// nothing claims the bytes that never reached it: not the state in memory, nor its file.
+    #[test]
+    fn a_failed_flush_records_no_progress() {
+        for code in [5, 28] {
+            let (said, claimed, on_disk) = saved_when_a_flush_answers(code);
+            assert_eq!(
+                said.expect_err("the flush failed").raw_os_error(),
+                Some(code)
+            );
+            assert_eq!((claimed, on_disk), (0, None), "error {code}");
+        }
+    }
+
     /// #1577: an answer is this file by its digests when they share one and none of the same
     /// name differs; another value of the same digest is another file.
     #[test]
@@ -617,6 +728,22 @@ mod tests {
             Validators::default().same_digest(&d(&["x-linked-etag=ab"])),
             None
         );
+    }
+
+    /// Whether the download went on from the browser's address is kept; a state without it (0.6.1's
+    /// and older) loads, and one that didn't writes nothing new (#3298).
+    #[test]
+    fn the_browsers_address_is_kept_and_older_states_load() {
+        let link: Url = "https://site.test/d/7".parse().unwrap();
+        let end: Url = "https://files.test/a.zip".parse().unwrap();
+        let mut s = ResumeState::new(link, end, "a.zip".into(), 10, Validators::default());
+        let older = serde_json::to_value(&s).unwrap();
+        assert!(older.get("at_browser_final").is_none());
+        let back: ResumeState = serde_json::from_value(older).unwrap();
+        assert!(!back.at_browser_final);
+        s.at_browser_final = true;
+        let back: ResumeState = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        assert!(back.at_browser_final);
     }
 
     /// A state saved before digests (or without one) reads as before, and one saved with them
@@ -701,6 +828,28 @@ mod tests {
         assert_eq!(serde_json::from_str::<Validators>(&json).unwrap(), v);
         let plain = serde_json::to_string(&Validators::default()).unwrap();
         assert!(!plain.contains("same_dates"), "{plain}");
+    }
+
+    /// #3486: copies under ETags of their own found the same are known by their ETag; once there
+    /// are any, ranges go without `If-Range` (the own copy's validator is still there to compare
+    /// with), and they are kept; an older state without them reads as before.
+    #[test]
+    fn etags_of_copies_found_the_same() {
+        let mut v = Validators::from_response(Some("\"a\""), Some(LM), Some(LATER), Some("h"));
+        assert!(v.knows_etag("\"a\"") && v.knows_etag(" \"a\" "));
+        assert!(!v.knows_etag("\"b\""));
+        assert_eq!(v.if_range(Some("h")), Some("\"a\""));
+        v.same_etags.push("\"b\"".to_owned());
+        assert!(v.knows_etag("\"b\"") && v.by_copies());
+        assert_eq!(v.if_range(Some("h")), None);
+        assert_eq!(v.own_validator(Some("h")), Some("\"a\""));
+        assert_eq!(v.own_validator(Some("other")), Some(LM));
+        let json = serde_json::to_string(&v).unwrap();
+        assert_eq!(serde_json::from_str::<Validators>(&json).unwrap(), v);
+        let plain = serde_json::to_string(&Validators::default()).unwrap();
+        assert!(!plain.contains("same_etags"), "{plain}");
+        let old: Validators = serde_json::from_str(r#"{"etag":"\"a\"","etag_host":"h"}"#).unwrap();
+        assert!(old.same_etags.is_empty() && !old.by_copies());
     }
 
     #[test]

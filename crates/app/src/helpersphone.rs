@@ -181,10 +181,6 @@ impl Programs {
         };
         let (tool, acts) = (*tool, acts.clone());
         let out = kit::dialog(ctx, egui::Id::unique("helpers-phone-dialog"), d);
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.phone.dialog = None;
-            return;
-        }
         match out {
             DialogOut::Open => {}
             DialogOut::Chose(i) => {

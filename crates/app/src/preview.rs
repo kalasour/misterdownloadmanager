@@ -148,9 +148,26 @@ pub fn presence(ctx: &egui::Context, path: &Path) -> (Presence, Option<SystemTim
     s.map_or((Presence::Looking, None), |s| (s.presence, s.modified))
 }
 
-/// The disk thread's job: whether `path` is there, its size and date.
-fn look((path, ctx): (PathBuf, egui::Context)) {
-    let (presence, modified) = match std::fs::metadata(&path) {
+/// What the disk says of `path` at this moment, answered on a thread of its own: a drive that
+/// doesn't answer holds back nothing but this answer. For Quick Look (quicklook.rs), which must
+/// not open a file by an answer some seconds old.
+#[cfg(any(test, target_os = "macos"))]
+pub fn look_now(ctx: &egui::Context, path: &Path) -> std::sync::mpsc::Receiver<Presence> {
+    let (tx, rx) = channel();
+    let (ctx, path) = (ctx.clone(), path.to_owned());
+    // A thread that can't start drops `tx`: the receiver sees that no answer comes.
+    let _ = std::thread::Builder::new()
+        .name("quick look: the disk".into())
+        .spawn(move || {
+            let _ = tx.send(on_disk(&path).0);
+            ctx.request_repaint();
+        });
+    rx
+}
+
+/// Whether `path` is there, its size and date. Waits for the disk: never on the window's thread.
+pub(crate) fn on_disk(path: &Path) -> (Presence, Option<SystemTime>) {
+    match std::fs::metadata(path) {
         Ok(m) => (
             Presence::Found {
                 len: m.len(),
@@ -160,7 +177,12 @@ fn look((path, ctx): (PathBuf, egui::Context)) {
         ),
         Err(_) if path.parent().is_some_and(Path::is_dir) => (Presence::Gone, None),
         Err(_) => (Presence::Unreachable, None),
-    };
+    }
+}
+
+/// The disk thread's job: whether `path` is there, its size and date.
+fn look((path, ctx): (PathBuf, egui::Context)) {
+    let (presence, modified) = on_disk(&path);
     let mut d = disk();
     let changed = d
         .seen
@@ -581,10 +603,12 @@ impl Pane {
         let y0 = area.top() + PAD - self.scroll;
         let x0 = area.left() + PAD;
         let x1 = area.right() - PAD;
+        // The room across without the scroll bar.
+        let whole = inner.width() - 2.0 * PAD;
         let end = match shows {
             Shows::Nothing => nothing(&body, x0, x1, area),
             Shows::Many(s) => many(&mut body, x0, x1, y0, s),
-            Shows::One(item) => one(&mut body, x0, x1, y0, item),
+            Shows::One(item) => one(&mut body, x0, x1, whole, y0, item),
         };
         self.content_h = (end - y0 + 2.0 * PAD).ceil();
 
@@ -707,8 +731,9 @@ fn many(ui: &mut Ui, x0: f32, x1: f32, y0: f32, s: &Summary) -> f32 {
         "{n} downloads selected",
     );
     let shown = winui::wrap_lines_font(&p, winui::tahoma_bold(), &n, (x1 - tx).max(20.0));
-    for l in &shown {
-        winui::text_font(&p, winui::tahoma_bold(), tx, y, l, ink());
+    let pens = winui::line_pens(&p, &winui::tahoma_bold(), &n, &shown, tx);
+    for (l, x) in shown.iter().zip(pens) {
+        winui::text_font(&p, winui::tahoma_bold(), x, y, l, ink());
         y += LINE;
     }
     let complete = crate::i18n::tn(s.complete as u64, "{n} finished", "{n} finished");
@@ -858,7 +883,8 @@ fn field(ui: &mut Ui, c: Cols, y: f32, label: &str, value: &str, how: Value, id:
 }
 
 /// The picture's box for an inside `room` wide: a picture's (three quarters as tall as wide,
-/// within bounds), or an icon's.
+/// within bounds), or an icon's. `room` never counts the scroll bar: a height that followed it
+/// would decide whether the bar is needed, and the bar the height, over and over (#3526).
 pub fn picture_box(room: f32, picture: bool) -> Rect {
     let w = room.max(1.0);
     let h = if picture {
@@ -872,8 +898,9 @@ pub fn picture_box(room: f32, picture: bool) -> Rect {
 /// A file's icon in the pane, when it has no picture (points).
 const ICON: f32 = 96.0;
 
-/// One download: its picture, its name and type, then what MDM knows of it.
-fn one(ui: &mut Ui, x0: f32, x1: f32, y0: f32, item: &Item) -> f32 {
+/// One download: its picture, its name and type, then what MDM knows of it. `whole`: the room
+/// across without the scroll bar ([`picture_box`]).
+fn one(ui: &mut Ui, x0: f32, x1: f32, whole: f32, y0: f32, item: &Item) -> f32 {
     let p = ui.painter().clone();
     let ctx = ui.ctx().clone();
     let complete = item.status == Status::Complete;
@@ -883,7 +910,7 @@ fn one(ui: &mut Ui, x0: f32, x1: f32, y0: f32, item: &Item) -> f32 {
     } else {
         (Presence::Looking, None)
     };
-    let boxed = picture_box(x1 - x0, true).translate(vec2(x0, y0));
+    let boxed = picture_box(whole, true);
     let ppp = ctx.pixels_per_point();
     let px =
         ((boxed.width().max(boxed.height()) * ppp / 64.0).ceil() * 64.0).clamp(64.0, 1024.0) as u32;
@@ -891,7 +918,8 @@ fn one(ui: &mut Ui, x0: f32, x1: f32, y0: f32, item: &Item) -> f32 {
         Presence::Found { len, .. } if complete => picture(&ctx, &item.dest, len, modified, px),
         _ => None,
     };
-    let boxed = picture_box(x1 - x0, pic.as_ref().is_some_and(|s| !s.icon)).translate(vec2(x0, y0));
+    let tall = picture_box(whole, pic.as_ref().is_some_and(|s| !s.icon)).height();
+    let boxed = Rect::from_min_size(pos2(x0, y0), vec2(x1 - x0, tall));
     let dir = matches!(presence, Presence::Found { dir: true, .. })
         || item.gallery.is_some()
         || item.zip.is_some()
@@ -941,7 +969,7 @@ fn one(ui: &mut Ui, x0: f32, x1: f32, y0: f32, item: &Item) -> f32 {
     let lines = winui::name_lines_in(&p, font.clone(), &item.file_name, x1 - x0, 3);
     let top = y - 11.0;
     for l in &lines {
-        winui::text_font(&p, font.clone(), x0, y, &crate::i18n::isolate(l), ink());
+        winui::text_font(&p, font.clone(), x0, y, &crate::i18n::file_name(l), ink());
         y += LINE;
     }
     let name_rc = winui::rect(Rect::from_min_max(pos2(x0, top), pos2(x1, y - LINE + 4.0)));
@@ -1246,5 +1274,80 @@ mod tests {
             Presence::Unreachable
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #3526: whatever the pane's size, it comes to rest and stays there: the scroll bar takes
+    /// room from the picture, whose height must not decide in turn whether the bar is there (it
+    /// came and went with every frame, the picture and the lines under it moving each time).
+    #[test]
+    fn the_pane_stays_still_beside_a_picture() {
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        winui::install_fonts(&mut defs, None);
+        ctx.set_fonts(defs);
+        let path = PathBuf::from("no-such-folder/A video with a rather long name, part 2.mp4");
+        let texture = ctx.load_texture(
+            "t",
+            egui::ColorImage::filled([4, 4], Color32::WHITE),
+            Default::default(),
+        );
+        {
+            // A finished video whose picture is made, at every size the pane asks for.
+            let mut d = disk();
+            d.seen.insert(
+                path.clone(),
+                Seen {
+                    presence: Presence::Found { len: 5, dir: false },
+                    modified: None,
+                    asked: Instant::now(),
+                    out: true,
+                },
+            );
+            for px in (64..=1024).step_by(64) {
+                let shown = Shown {
+                    texture: texture.clone(),
+                    size: [px, px * 9 / 16],
+                    icon: false,
+                };
+                let key = PicKey {
+                    path: path.clone(),
+                    len: 5,
+                    modified: None,
+                    px,
+                };
+                d.pics.insert(key, Some(Some(shown)));
+            }
+        }
+        let url = url::Url::parse("https://example.com/watch/video.mp4").unwrap();
+        let mut item = Item::new(1, url, path, crate::model::Category::Video);
+        item.size = Some(5);
+        item.status = Status::Complete;
+        let (mut moving, mut barred) = (Vec::new(), 0);
+        for width in [180.0, 220.0, 260.0, 330.0] {
+            for height in (200..560).step_by(4) {
+                let mut pane = Pane::default();
+                let mut drawn = Vec::new();
+                for frame in 0..8 {
+                    // The pointer moves over the window, which draws it again.
+                    let input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                        events: vec![egui::Event::PointerMoved(pos2(20.0 + frame as f32, 9.0))],
+                        ..Default::default()
+                    };
+                    let mut out = ctx.run_ui(input, |ui| {
+                        let shows = Shows::One(&item);
+                        pane.show(ui, 0.0, width, 0.0, height as f32, &shows, false);
+                    });
+                    out.textures_delta.clear();
+                    drawn.push(pane.content_h);
+                }
+                if drawn[4..].windows(2).any(|w| w[0] != w[1]) {
+                    moving.push((width, height, drawn[4..].to_vec()));
+                }
+                barred += usize::from(pane.content_h > height as f32);
+            }
+        }
+        assert!(moving.is_empty(), "{} sizes: {:?}", moving.len(), moving[0]);
+        assert!(barred > 0, "some sizes need the scroll bar");
     }
 }

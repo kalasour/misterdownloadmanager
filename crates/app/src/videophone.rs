@@ -633,7 +633,8 @@ impl VideoDialog {
             .and_then(|(_, c)| c.get(self.chosen))
             .cloned();
         let audio = choice.as_ref().is_some_and(mdm_tools::resolve::is_audio);
-        let on = !self.subs.is_empty() && !audio && !self.part_on;
+        let picture = self.thumbnail_only();
+        let on = !self.subs.is_empty() && !audio && !picture && !self.part_on;
         let items = sub_items(&self.subs, self.video.is_some(), self.offers_all());
         let pick = if on { self.sub_pick } else { 0 };
         let shown = items
@@ -642,6 +643,8 @@ impl VideoDialog {
             .unwrap_or_default();
         let why = if self.video.is_none() || on {
             None
+        } else if picture {
+            Some(crate::i18n::t(THUMBNAIL_ALONE))
         } else if self.part_on {
             Some(crate::i18n::t(
                 "A part is saved without the video's chapters and subtitles",
@@ -693,9 +696,12 @@ impl VideoDialog {
         let duration = self.video.as_ref().and_then(|(v, _)| v.duration);
         let length = mdm_tools::part::length(duration);
         let looked = self.video.as_ref().is_some_and(|(_, c)| !c.is_empty());
-        let can = ffmpeg && looked && length.is_some();
+        let picture = self.thumbnail_only();
+        let can = ffmpeg && looked && length.is_some() && !picture;
         let why = if !looked {
             None
+        } else if picture {
+            Some(crate::i18n::t(THUMBNAIL_ALONE))
         } else if !ffmpeg {
             Some(crate::i18n::t("This needs ffmpeg"))
         } else if length.is_none() {
@@ -926,11 +932,6 @@ impl VideoDialog {
         };
         let what = *what;
         let out = kit::dialog(ctx, id.with(("d", what as u8)), d);
-        // Back cancels the dialog, not the page.
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.phone_ui.dialog = None;
-            return;
-        }
         match out {
             DialogOut::Open => {}
             DialogOut::Cancelled | DialogOut::Confirmed => self.phone_ui.dialog = None,
@@ -959,6 +960,7 @@ impl VideoDialog {
                         if let Some(l) = &mut self.list {
                             l.phone_pick(i, merge);
                         }
+                        self.follow_subtitles_only();
                     }
                 }
                 if what == Pick::Subtitles || what == Pick::Sound {
@@ -975,10 +977,6 @@ impl VideoDialog {
         let now = *now;
         let id = egui::Id::unique("video-phone-many");
         let out = kit::dialog(ctx, id, d);
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.phone_ui.many = None;
-            return None;
-        }
         match out {
             DialogOut::Confirmed => {
                 self.phone_ui.many = None;

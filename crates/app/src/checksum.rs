@@ -275,7 +275,7 @@ impl ChecksumDialog {
             // Closed while it checked: the verdict comes anyway (a large file's was lost).
             if gone.load(std::sync::atomic::Ordering::Relaxed) {
                 let name =
-                    crate::i18n::isolate(&file.file_name().unwrap_or_default().to_string_lossy());
+                    crate::i18n::file_name(&file.file_name().unwrap_or_default().to_string_lossy());
                 let said = match &r {
                     Ok(v) if *v == h.value => {
                         crate::i18n::t("{file}: the file matches its checksum ({algorithm})")

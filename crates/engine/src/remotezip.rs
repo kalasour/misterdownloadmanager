@@ -23,13 +23,13 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use reqwest::header::{self, HeaderMap, HeaderValue};
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Response, StatusCode};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::download::{
-    ConnStatus, ConnView, Error, Options, SegmentView, Snapshot, State, build, cancellable,
-    http_client, is_web_page, parse_content_range, retry_after,
+    Client, ConnStatus, ConnView, Error, Options, SegmentView, Snapshot, State, asking_client,
+    build, cancellable, is_web_page, parse_content_range, retry_after,
 };
 use crate::limiter::Limiter;
 
@@ -339,12 +339,14 @@ pub fn zip64_end(rec: &[u8], before: u64, at: u64) -> Result<End, Problem> {
     )
 }
 
-/// CP 437's characters from 0x80 on: the names of a ZIP whose entries don't say UTF-8.
+/// CP 437's characters from 0x80 on: a ZIP's names that aren't UTF-8.
 const CP437: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
 
-/// An entry's name: UTF-8 when its flags say so (bit 11), else CP 437, as archivers write it.
+/// An entry's name: UTF-8 when its flags say so (bit 11) or its bytes read as it (some archivers
+/// leave the bit out), else CP 437. Without the bit, a name that would hold a control character
+/// stays CP 437: `plain_path` would leave its file out.
 fn decode_name(raw: &[u8], utf8: bool) -> String {
-    if utf8 || raw.is_ascii() {
+    if utf8 || std::str::from_utf8(raw).is_ok_and(|n| !n.contains(char::is_control)) {
         return String::from_utf8_lossy(raw).into_owned();
     }
     raw.iter()
@@ -599,7 +601,7 @@ struct Server<'a> {
 impl<'a> Server<'a> {
     fn new(url: &'a Url, headers: &'a HeaderMap, opts: &'a Options) -> Result<Self, Error> {
         Ok(Server {
-            client: http_client(opts, url)?,
+            client: asking_client(opts, url)?,
             url,
             headers,
             opts,
@@ -618,7 +620,7 @@ impl<'a> Server<'a> {
                 None,
                 &asked,
                 self.opts.site_agent(),
-                // `http_client`'s: no download's cookie jar, the headers' own cookies.
+                // `asking_client`'s: no download's cookie jar, the headers' own cookies.
                 None,
             )
             .send()
@@ -1387,6 +1389,7 @@ mod tests {
             "a\\..\\up.txt",
             "ok/./x.txt",
             "nul\u{1}.txt",
+            "nul\u{95}.txt",
             "a.txt:Zone.Identifier",
             "...",
             "ok.txt",
@@ -1474,6 +1477,8 @@ mod tests {
         assert_eq!(CP437.chars().count(), 128);
         assert_eq!(decode_name(b"caf\x82.txt", false), "café.txt");
         assert_eq!(decode_name("café.txt".as_bytes(), true), "café.txt");
+        assert_eq!(decode_name("отчёт.txt".as_bytes(), false), "отчёт.txt");
+        assert_eq!(decode_name(b"\xc2\x95.mp3", false), "┬ò.mp3");
     }
 
     #[test]

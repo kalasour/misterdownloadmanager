@@ -20,7 +20,11 @@ Unticked files are not made in the folder at all.
 
 The search box over the files finds them by name or by pattern: `*.srt` finds every subtitle file, `*.mkv *.mp4` finds both kinds, and `*.mkv !*sample*` finds the videos but not the samples. While a search shows only some files, **Select all** and **Select none** become **Select these** and **Leave these out**.
 
-To leave the same files out of every torrent (a `.lnk` or `.exe` next to a video, for example), **Excluded names...** next to **Select none** keeps a list of names that start unticked.
+To leave the same files out of every torrent (a `.lnk` or `.exe` next to a video, for example), **Excluded names...** next to **Select none** keeps a list of names that start unticked, marked **Excluded** in the **Priority** column. Torrents added without asking, by an RSS rule for example, leave them out too.
+
+## Put the files straight into your folder {#no-folder}
+
+A torrent of several files gets a folder of its own inside **Save to**, the torrent's outer folder. To put its files directly into **Save to** instead, untick **Create a folder for this torrent** in **Add torrent**: the torrent's own folders are kept inside, and **Files go to** shows where they will be. MDM remembers how you left it for the next torrent of several files. Torrents added by RSS rules, the command line or the remote control always get a folder of their own, and the box is greyed out for a torrent downloaded through a debrid account.
 
 ## Change the files later
 

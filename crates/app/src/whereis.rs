@@ -172,6 +172,64 @@ fn place(seen: &Seen) -> Option<(String, Option<Mark>)> {
     Some((words, mark))
 }
 
+/// Where `ip` is, in words, and its country for its flag ([`flag`]): a torrent's peer (#2738).
+/// None while the table loads.
+pub fn of_address(ip: IpAddr) -> Option<(String, Option<mdm_geo::Country>)> {
+    let seen = Seen {
+        ip: Some(ip),
+        ..Seen::default()
+    };
+    place(&seen).map(|(words, mark)| match mark {
+        Some(Mark::Flag(c)) => (words, Some(c)),
+        _ => (words, None),
+    })
+}
+
+/// The credit the table's licence (CC BY 4.0) asks for where its results show.
+pub fn credit() -> String {
+    format!(
+        "{} ({})",
+        mdm_geo::ATTRIBUTION,
+        mdm_geo::ATTRIBUTION_URL.trim_start_matches("https://")
+    )
+}
+
+/// The room a flag takes before its text: 16 px and a gap.
+pub const FLAG_ROOM: f32 = 21.0;
+
+/// `country`'s flag, 16 x 12, at English `x`, its middle on the middle of the text whose baseline
+/// is `baseline`; the text goes [`FLAG_ROOM`] after it. None when it has no picture.
+pub fn flag(
+    ctx: &egui::Context,
+    p: &egui::Painter,
+    country: &mdm_geo::Country,
+    x: f32,
+    baseline: f32,
+) -> Option<Rect> {
+    let (cx, cy) = country.flag_cell()?;
+    let tex = flags(ctx)?;
+    let size = tex.size_vec2();
+    let uv = Rect::from_min_size(
+        pos2(cx as f32 / size.x, cy as f32 / size.y),
+        vec2(
+            mdm_geo::FLAG_W as f32 / size.x,
+            mdm_geo::FLAG_H as f32 / size.y,
+        ),
+    );
+    let rc = winui::rect(Rect::from_min_size(
+        pos2(x, baseline - 10.0),
+        vec2(16.0, 12.0),
+    ));
+    p.image(tex.id(), rc, uv, Color32::WHITE);
+    p.rect_stroke(
+        rc,
+        0.0,
+        egui::Stroke::new(1.0, crate::theme::colors().flag_edge),
+        egui::StrokeKind::Inside,
+    );
+    Some(rc)
+}
+
 /// What the line's tooltip says.
 fn tooltip(seen: &Seen) -> String {
     let mut lines = Vec::new();
@@ -209,12 +267,7 @@ fn tooltip(seen: &Seen) -> String {
             .to_owned(),
         );
     }
-    // The data's licence (CC BY 4.0) asks for this credit where its results show.
-    lines.push(format!(
-        "{} ({})",
-        mdm_geo::ATTRIBUTION,
-        mdm_geo::ATTRIBUTION_URL.trim_start_matches("https://")
-    ));
+    lines.push(credit());
     lines.join("\n")
 }
 
@@ -250,30 +303,9 @@ pub fn line(ui: &Ui, x: f32, baseline: f32, right: f32, seen: Option<&Seen>, id:
         Some(Mark::Flag(c)) => Some(c),
         _ => None,
     };
-    if let Some((cx, cy)) = country.and_then(|c| c.flag_cell())
-        && let Some(tex) = flags(ui.ctx())
-    {
-        let size = tex.size_vec2();
-        let uv = Rect::from_min_size(
-            pos2(cx as f32 / size.x, cy as f32 / size.y),
-            vec2(
-                mdm_geo::FLAG_W as f32 / size.x,
-                mdm_geo::FLAG_H as f32 / size.y,
-            ),
-        );
-        let rc = winui::rect(Rect::from_min_size(
-            pos2(at, baseline - 10.0),
-            vec2(16.0, 12.0),
-        ));
-        p.image(tex.id(), rc, uv, Color32::WHITE);
-        p.rect_stroke(
-            rc,
-            0.0,
-            egui::Stroke::new(1.0, crate::theme::colors().flag_edge),
-            egui::StrokeKind::Inside,
-        );
+    if let Some(rc) = country.and_then(|c| flag(ui.ctx(), &p, c, at, baseline)) {
         shown = Some(rc);
-        at += 21.0;
+        at += FLAG_ROOM;
     }
     let time = seen.rtt_ms.map(|ms| {
         let r = reach(ms);

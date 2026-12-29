@@ -48,8 +48,12 @@ winget, AUR or any other package.
    [`changes/`](changes) (one per change, [CONTRIBUTING.md](CONTRIBUTING.md#changelog-entries)),
    and deletes them: its sections in the order Added, Changed, Deprecated, Removed, Fixed,
    Security, and each section's entries in their files' names' order (rename a file to move its
-   entry). Read the section through before merging. [ROADMAP.md](ROADMAP.md) moves the version
-   to done. The website's "Coming with version X.Y.Z" notes go by themselves.
+   entry). Read the section through before merging.
+   `python tools/release/roadmap.py assemble` puts the lines of [`roadmap/`](roadmap) into
+   [ROADMAP.md](ROADMAP.md) and deletes their files; it changes nothing, and says which file to
+   fix, when a line replaces an item it can't find. Then, by hand, "Done since" becomes the
+   version's section, an empty `## Done since X.Y.Z` with its note takes its place, and the
+   page's first lines name the version. The website's "Coming with version X.Y.Z" notes go by themselves.
 2. Before the tag: on main, `python tools/i18n/translate.py --all` fills the texts the cycle added
    (it sends only the rows a catalog lacks; commit its catalogs in their own pull request).
    `python tools/i18n/complete_check.py` lists what is still missing per language; the release
@@ -62,7 +66,12 @@ winget, AUR or any other package.
    language must have every text the English site shows, today's and release day's.
    Pull requests are not gated: they add English only.
 3. Once it is merged and verified, the tag `vX.Y.Z` on that commit. The release workflow checks
-   the tag (`version.py check`), then builds, signs and publishes as before. Once the release is
+   the tag (`version.py check`), then builds, signs and publishes as before. The same tag builds
+   the Android app (`.github/workflows/android-release.yml`), signs it with the release key on
+   GitHub's runners and attaches its four APKs and their SHA256SUMS to the release by itself,
+   whichever of the two workflows finishes last; the signed Google Play bundle is that run's
+   artifact `android-release-play` ([android/RELEASING.md](android/RELEASING.md#making-a-release)
+   has the steps, and the fallback on the maintainer's computer). Once the release is
    published it builds the Docker image (`.github/workflows/docker.yml`); when that didn't happen,
    `gh workflow run docker.yml -f tag=vX.Y.Z` builds it from the tag (`-f latest=false` for a
    release that isn't the newest).

@@ -278,14 +278,12 @@ impl App {
                     .as_ref()
                     .and_then(|s| s.seen_files(&t.hash))
                     .map(|(files, _, _)| {
+                        let on = crate::torrents::chosen_flags(t.files.as_deref(), files.len());
                         files
                             .iter()
                             .enumerate()
                             .filter(|(_, f)| !f.padding)
-                            .map(|(n, f)| {
-                                let chosen = t.files.as_ref().is_none_or(|c| c.contains(&n));
-                                (slashed(&t.folder.join(&f.path)), f.size, chosen)
-                            })
+                            .map(|(n, f)| (slashed(&t.folder.join(&f.path)), f.size, on[n]))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -466,14 +464,15 @@ impl App {
         else {
             return fail("not an address MDM downloads");
         };
-        // Its own request: a Referer or User-Agent given as a header goes where those go.
+        // Its own request: a Referer or User-Agent given as a header goes where those go, in the
+        // option's place when both are given, as aria2 sends them (#3278).
         let mut headers = Vec::new();
         let (mut referer, mut user_agent) = (a.referer.clone(), a.user_agent.clone());
         for (k, v) in &a.headers {
             if k.eq_ignore_ascii_case("referer") {
-                referer.get_or_insert_with(|| v.clone());
+                referer = Some(v.clone());
             } else if k.eq_ignore_ascii_case("user-agent") {
-                user_agent.get_or_insert_with(|| v.clone());
+                user_agent = Some(v.clone());
             } else {
                 headers.push((k.clone(), v.clone()));
             }
@@ -834,7 +833,10 @@ mod tests {
         };
         // A program here: anywhere on the disk; others: MDM's folders only.
         assert_eq!(dir_refused(&elsewhere, true, &roots), None);
-        assert!(dir_refused(&elsewhere, false, &roots).is_some());
+        let why = dir_refused(&elsewhere, false, &roots).unwrap();
+        // The log says it too (its words are listed there).
+        let logged = mdm_aria2::refusal::Refusal::of("aria2.addUri", why).to_string();
+        assert_eq!(logged, format!("aria2.addUri, option {why}"));
         assert_eq!(dir_refused(&root.join("Video"), false, &roots), None);
         if cfg!(windows) {
             let share = PathBuf::from("\\\\fileserver\\drop");

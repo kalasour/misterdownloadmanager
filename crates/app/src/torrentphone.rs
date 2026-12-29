@@ -125,7 +125,7 @@ impl TorrentDialog {
         // not that path (#2481). An address or a magnet is typed in the field.
         let submitted = match opened_file_name(&self.source) {
             Some(name) => {
-                let name = crate::i18n::isolate(&name);
+                let name = crate::i18n::file_name(&name);
                 // i18n: the phone's Add torrent: under the name of the .torrent file opened with Android's picker
                 let r = Row::new(&name)
                     .summary(crate::i18n::t("Torrent file"))
@@ -309,7 +309,7 @@ impl TorrentDialog {
             };
             let label = crate::torrent_rename::TorrentRenamePlugin::label();
             let label = label.trim_end_matches([':', '：']);
-            let shown = crate::i18n::isolate(&current);
+            let shown = crate::i18n::file_name(&current);
             let row = Row::new(label)
                 .summary(&shown)
                 .icon(Ico::Pencil)
@@ -356,10 +356,6 @@ impl TorrentDialog {
             return;
         };
         let out = kit::dialog(ctx, egui::Id::unique("torrent-phone-rename"), d);
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.phone.rename = None;
-            return;
-        }
         match out {
             DialogOut::Open => {}
             DialogOut::Text(text) => {
@@ -396,12 +392,13 @@ impl TorrentDialog {
     /// The files' tree, made from the torrent and what is chosen when first needed.
     fn phone_tree(&mut self) -> &mut crate::phonefiletree::FileTree {
         let (meta, chosen, levels) = (&self.meta, &self.chosen, &self.levels);
+        let excluded = &self.excluded;
         self.phone.tree.get_or_insert_with(|| {
             let files = meta
                 .as_ref()
                 .map(|m| m.files.as_slice())
                 .unwrap_or_default();
-            crate::phonefiletree::FileTree::new(
+            let mut tree = crate::phonefiletree::FileTree::new(
                 files
                     .iter()
                     .enumerate()
@@ -414,7 +411,11 @@ impl TorrentDialog {
                         padding: f.padding,
                     }),
                 false,
-            )
+            );
+            if let Some(meta) = meta {
+                mark_excluded(&mut tree, meta, excluded);
+            }
+            tree
         })
     }
 

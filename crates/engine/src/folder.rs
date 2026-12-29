@@ -104,12 +104,16 @@ pub async fn read(
         }
         return Ok(Read::Folder(folder));
     }
+    let secure = url.scheme() == "https";
     let (at, page) = web_page(url, headers.clone(), opts, PAGE_LINKS_MAX).await?;
     let Some(page) = page else {
         return Ok(Read::Page(at, Vec::new()));
     };
     match index_entries(&page, &at) {
         Some(first) => {
+            // The folder's address may have led from https to http: its subfolders are asked for
+            // at once where it ended up.
+            let opts = Box::new(opts.clone().after_https(secure));
             let mut list = Lister::Http { headers, opts };
             Ok(Read::Folder(walk(&mut list, at, first, depth, &keep).await))
         }
@@ -121,15 +125,15 @@ pub async fn read(
 }
 
 /// Where the next listings come from.
-enum Lister<'a> {
+enum Lister {
     Http {
         headers: HeaderMap,
-        opts: &'a Options,
+        opts: Box<Options>,
     },
     Ftp(Box<crate::ftp::Lister>),
 }
 
-impl Lister<'_> {
+impl Lister {
     /// The subfolder `url`'s entries; None when it can't be listed, isn't a listing, or its
     /// listing came from another address.
     async fn list(&mut self, url: &Url) -> Option<Vec<Entry>> {
@@ -151,7 +155,7 @@ impl Lister<'_> {
 /// The files of the folder at `start` (its entries `first`), and of its subfolders down to
 /// `depth`, breadth first: the folder's own files come first.
 async fn walk(
-    list: &mut Lister<'_>,
+    list: &mut Lister,
     start: Url,
     first: Vec<Entry>,
     depth: u8,

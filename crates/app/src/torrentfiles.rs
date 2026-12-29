@@ -59,6 +59,8 @@ pub struct TorrentFiles {
     tree: Option<crate::phonefiletree::FileTree>,
     /// On the desktop: the same tree with its search (filetreeview.rs), made once they are read.
     view: Option<crate::filetreeview::FileTreeView>,
+    /// The excluded file names (#2738): the files they name, left out, are marked.
+    excluded: std::sync::Arc<crate::filematch::Excluded>,
     /// Read the files again (a rename was done): set by the app.
     pub reload: bool,
     /// What reading them again takes.
@@ -119,11 +121,18 @@ impl TorrentFiles {
             levels: spec.priorities.clone(),
             tree: None,
             view: None,
+            excluded: Default::default(),
             reload: false,
             source,
             renaming: None,
             asked: None,
         })
+    }
+
+    /// The excluded file names (#2738), to mark the files they name.
+    pub fn with_excluded(mut self, names: std::sync::Arc<crate::filematch::Excluded>) -> Self {
+        self.excluded = names;
+        self
     }
 
     /// `/show torrent-files:rename[:<name>]` (the screenshots, and a rename made without the
@@ -160,13 +169,13 @@ impl TorrentFiles {
                     }
                     if let Some(view) = &mut self.view {
                         let levels = view.tree.priorities();
-                        let mut tree = phone_tree(&self.rows, &levels);
+                        let mut tree = phone_tree(&self.rows, &levels, &self.excluded);
                         tree.open_to(2);
                         view.replace(tree);
                     }
                     if let Some(tree) = &mut self.tree {
                         let levels = tree.priorities();
-                        *tree = phone_tree(&self.rows, &levels);
+                        *tree = phone_tree(&self.rows, &levels, &self.excluded);
                         tree.renames = self.rows.len() > 1;
                     }
                 } else {
@@ -242,7 +251,7 @@ impl TorrentFiles {
                 let id = self.id;
                 let view = self.view.get_or_insert_with(|| {
                     let mut view = crate::filetreeview::FileTreeView::new(
-                        phone_tree(&self.rows, &self.levels),
+                        phone_tree(&self.rows, &self.levels, &self.excluded),
                         format!("torrent-files-{id}"),
                     );
                     view.tree.open_to(2);
@@ -411,7 +420,7 @@ impl TorrentFiles {
                     let prompt = crate::i18n::fmt(
                         // i18n: Rename inside a torrent: above the box; {name} the file's or folder's name now. On the disk too, while it downloads or shares
                         crate::i18n::t("New name for {name}:"),
-                        &[("name", &crate::i18n::isolate(&b.old))],
+                        &[("name", &crate::i18n::file_name(&b.old))],
                     );
                     winui::fit(
                         ui,
@@ -514,7 +523,7 @@ impl TorrentFiles {
         crate::crash::window(&key);
         let rid = |s: &str| egui::Id::unique(("phone-torrent-files", self.id, s));
         if self.tree.is_none() && matches!(self.load, FileLoad::Ready) {
-            let mut tree = phone_tree(&self.rows, &self.levels);
+            let mut tree = phone_tree(&self.rows, &self.levels, &self.excluded);
             // A torrent of one file keeps its name.
             tree.renames = self.rows.len() > 1;
             self.tree = Some(tree);
@@ -657,7 +666,7 @@ fn phone_rename(
             Form::new(
                 kit::no_colon(&crate::i18n::fmt(
                     crate::i18n::t("New name for {name}:"),
-                    &[("name", &crate::i18n::isolate(&b.old))],
+                    &[("name", &crate::i18n::file_name(&b.old))],
                 )),
                 vec![FormField::new(
                     crate::i18n::t("Name"),
@@ -703,6 +712,9 @@ pub struct FilesTab {
     view: Option<crate::filetreeview::FileTreeView>,
     /// What the tree shows: each file's index, whether it is chosen, and its level.
     seen: Vec<(usize, bool, u8)>,
+    /// The excluded file names (#2738), and those the tree was marked with.
+    pub excluded: std::sync::Arc<crate::filematch::Excluded>,
+    marked: std::sync::Arc<crate::filematch::Excluded>,
 }
 
 impl FilesTab {
@@ -721,8 +733,12 @@ impl FilesTab {
         for (row, w) in rows.iter_mut().zip(&wanted) {
             row.2 = w.1;
         }
-        if self.view.is_none() || self.seen != wanted {
-            let mut tree = phone_tree(&rows, &spec.priorities);
+        if self.view.is_none()
+            || self.seen != wanted
+            || !std::sync::Arc::ptr_eq(&self.excluded, &self.marked)
+        {
+            self.marked = self.excluded.clone();
+            let mut tree = phone_tree(&rows, &spec.priorities, &self.excluded);
             tree.open_to(2);
             match &mut self.view {
                 Some(view) => view.replace(tree),
@@ -808,10 +824,14 @@ fn entries(rows: &[FileRow]) -> Vec<mdm_torrent::FileEntry> {
 }
 
 /// The tree of `rows`, the phone's and the desktop's (padding files are left out when the rows
-/// are read), each chosen file with its priority level from `levels`; one file always stays
-/// chosen.
-fn phone_tree(rows: &[FileRow], levels: &[u8]) -> crate::phonefiletree::FileTree {
-    crate::phonefiletree::FileTree::new(
+/// are read), each chosen file with its priority level from `levels`, those `excluded` names
+/// marked; one file always stays chosen.
+fn phone_tree(
+    rows: &[FileRow],
+    levels: &[u8],
+    excluded: &crate::filematch::Excluded,
+) -> crate::phonefiletree::FileTree {
+    let mut tree = crate::phonefiletree::FileTree::new(
         rows.iter()
             .map(|(i, f, on, _)| crate::phonefiletree::Entry {
                 index: *i,
@@ -822,7 +842,13 @@ fn phone_tree(rows: &[FileRow], levels: &[u8]) -> crate::phonefiletree::FileTree
                 padding: f.padding,
             }),
         true,
-    )
+    );
+    tree.mark_excluded(
+        rows.iter()
+            .filter(|r| excluded.excludes(&r.1.path))
+            .map(|r| r.0),
+    );
+    tree
 }
 
 /// A file's line under its name on the phone: its size, then how far it is, or Skipped.
@@ -897,12 +923,13 @@ fn file_rows(
     root: &Path,
     complete: bool,
 ) -> Vec<FileRow> {
+    let on = crate::torrents::chosen_flags(chosen.as_deref(), files.len());
     files
         .into_iter()
         .enumerate()
         .filter(|(_, file)| !file.padding)
         .map(|(i, file)| {
-            let selected = chosen.as_ref().is_none_or(|indices| indices.contains(&i));
+            let selected = on[i];
             // A finished torrent has its ticked files whole (#2800: not the unticked ones).
             let done = if complete && selected {
                 file.size
@@ -931,6 +958,7 @@ mod tests {
 
     fn spec_of(files: Option<Vec<usize>>, priorities: Vec<u8>) -> crate::torrents::TorrentSpec {
         crate::torrents::TorrentSpec {
+            from_magnet: false,
             ownership: None,
             hash: "0".repeat(40),
             files,
@@ -1150,7 +1178,7 @@ mod tests {
                 (i, file, true, 0)
             })
             .collect();
-        let mut tree = phone_tree(&rows, &[]);
+        let mut tree = phone_tree(&rows, &[], &Default::default());
         assert_eq!(phone_update(&mut tree, &mut rows), None);
         // Album 00: the first of five folders of 2,000.
         let album = tree.rows()[0];
@@ -1185,7 +1213,7 @@ mod tests {
         assert!(levels[2_000..].iter().all(|l| *l == 1) && levels[..2_000].iter().all(|l| *l == 0));
         assert_eq!(phone_update(&mut tree, &mut rows), None);
         // Saved priorities come back with the tree.
-        let again = phone_tree(&rows, &levels);
+        let again = phone_tree(&rows, &levels, &Default::default());
         assert_eq!(again.priorities(), levels);
     }
 

@@ -21,6 +21,14 @@ Open **View → Language...**. The same list as on the first start opens: every 
 
 In Arabic, Hebrew, Persian, Urdu and Uyghur the whole window is mirrored: the menus, toolbar and categories run from right to left, as Windows does for these languages. File names, addresses and folder paths keep their own direction inside translated sentences, so they stay readable.
 
+To read one of these languages in a window laid out as in English, or English in a mirrored one, open **View → Layout direction**:
+
+- **Automatic** (the default): as the language is written.
+- **Left to right**: the menus, toolbar, categories, columns and buttons start at the left, in every language.
+- **Right to left**: they start at the right, in every language.
+
+It applies at once in every MDM window. Only the layout changes: Arabic or Persian text still reads from right to left, in a label, a sentence or a wrapped note, and an English one from left to right. On a phone it is in **Settings → Look → Layout direction**. The title bars of windows and the system's own dialogs (choosing a folder, say) follow the system; the browser extension's window and the page that controls MDM from another device follow the browser's language.
+
 ![MDM in Arabic](images/arabic-main.webp)
 
 ## Numbers and dates
@@ -39,9 +47,7 @@ A text that hasn't been translated yet shows in English. Most translations were 
 
 Native speakers are very welcome to check and improve a language.
 
-The easiest way is in your browser, on [Weblate](https://hosted.weblate.org/projects/mister-download-manager/): pick your language and go through the texts that aren't approved yet, with the notes on where each one appears. A machine translation shows there as *Translated*, waiting for review; a translation a person checked shows as *Approved*. A text you change comes back to the app by itself. Approving a machine translation without changing it is kept on Weblate but doesn't reach the app's files yet. The rules below hold there too, and Weblate warns when a `{name}` slot or the `&` letter goes missing.
-
-You can also edit the files directly. Each language has its own catalog in the repository: `i18n/<code>.tsv`, for example `i18n/de.tsv` for German or `i18n/pt-br.tsv` for Portuguese (Brazil). The codes are listed in `i18n/languages.tsv`. Each catalog is a text file with one row per text, in three columns separated by tabs:
+Each language has its own catalog in the repository: `i18n/<code>.tsv`, for example `i18n/de.tsv` for German or `i18n/pt-br.tsv` for Portuguese (Brazil). The codes are listed in `i18n/languages.tsv`. Each catalog is a text file with one row per text, in three columns separated by tabs:
 
 ```
 context	source	translation
@@ -56,7 +62,7 @@ context	source	translation
 
 To send your changes:
 
-- Open a pull request on [GitHub](https://github.com/anefzaoui/misterdownloadmanager) with the edited catalog (run `python tools/i18n/po.py export` first: it updates Weblate's copy, `i18n/po/<code>.po`), or
+- Open a pull request on [GitHub](https://github.com/anefzaoui/misterdownloadmanager) with the edited catalog, or
 - [open an issue](https://github.com/anefzaoui/misterdownloadmanager/issues) describing what should change, if you'd rather not edit the file.
 
 ## Next steps

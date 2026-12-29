@@ -38,11 +38,14 @@ pub enum Status {
         what: String,
     },
     /// Done on its servers: the torrent's name and files; `partial` when the service's list of
-    /// them was cut short (Premiumize: more folders than MDM lists), the files found still are.
+    /// them was cut short (Premiumize: more folders than MDM lists), the files found still are;
+    /// `some_left` when the service itself left files out as it was told (Real-Debrid's
+    /// `selectFiles`), so `files` isn't all the torrent has.
     Ready {
         name: String,
         files: Vec<RemoteFile>,
         partial: bool,
+        some_left: bool,
     },
     Failed(ServiceFault),
 }
@@ -86,12 +89,18 @@ impl Session {
         }
     }
 
-    /// `chosen`: the files ticked in Add torrent (Real-Debrid fetches only those).
-    async fn torrent_status(&self, id: &str, chosen: Option<&[String]>) -> Result<Status, Fault> {
+    /// `chosen`: the files ticked in Add torrent, else `skip` those left out (Real-Debrid
+    /// fetches only what is wanted).
+    async fn torrent_status(
+        &self,
+        id: &str,
+        chosen: Option<&[String]>,
+        skip: Option<&Skip>,
+    ) -> Result<Status, Fault> {
         match self.account.service {
             ServiceKind::RealDebrid => {
                 self.with_token(|t| async move {
-                    realdebrid::torrent_status(&self.http, &t, id, chosen).await
+                    realdebrid::torrent_status(&self.http, &t, id, chosen, skip).await
                 })
                 .await
             }
@@ -113,6 +122,7 @@ impl Session {
                         files: torbox::files(&self.http, &key, kind, n, &i).await?,
                         name: i.name,
                         partial: false,
+                        some_left: false,
                     }),
                 }
             }
@@ -195,6 +205,35 @@ pub fn safe_path(path: &str) -> Option<PathBuf> {
     (!out.as_os_str().is_empty()).then_some(out)
 }
 
+/// Which of a torrent's files are left out, told by a file's path in the torrent (`/`-separated,
+/// relative to its name): the excluded file names, for a magnet link sent to the service before
+/// anyone saw its files.
+#[derive(Clone)]
+pub struct Skip(Arc<dyn Fn(&str) -> bool + Send + Sync>);
+
+impl Skip {
+    pub fn new(skips: impl Fn(&str) -> bool + Send + Sync + 'static) -> Skip {
+        Skip(Arc::new(skips))
+    }
+
+    /// Whether the service's `path` in the torrent called `name` is left out.
+    pub(crate) fn skips(&self, path: &str, name: &str) -> bool {
+        let p = parts(path);
+        // Under a folder of the torrent's name or not, as the service has it (`same_file`).
+        let inside = match p.split_first() {
+            Some((first, rest)) if !rest.is_empty() && *first == name.trim() => rest,
+            _ => &p[..],
+        };
+        (self.0)(&inside.join("/"))
+    }
+}
+
+impl std::fmt::Debug for Skip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Skip")
+    }
+}
+
 /// What the app gives a torrent through the service.
 #[derive(Clone, Debug)]
 pub struct Order {
@@ -213,6 +252,9 @@ pub struct Order {
     /// to the service's list by path (`chosen`), never by index: each service numbers files its
     /// own way.
     pub files: Option<Vec<String>>,
+    /// The files left out when none were ticked in Add torrent (`files` None: a magnet link sent
+    /// straight to the service). None: none.
+    pub skip: Option<Skip>,
     /// The downloads' options (connections, proxy, DNS, adapter, speed limit); the unlocker is
     /// set here.
     pub net: mdm_engine::Options,
@@ -324,8 +366,11 @@ impl RemoteTorrent {
         // the service time to list them, and a list that never comes fails without deleting the
         // torrent (which was the only handle to try it again).
         let mut empty = 0;
-        let (name, files) = loop {
-            match s.torrent_status(&id, order.files.as_deref()).await? {
+        let (name, files, some_left) = loop {
+            match s
+                .torrent_status(&id, order.files.as_deref(), order.skip.as_ref())
+                .await?
+            {
                 Status::Ready { files, .. } if files.is_empty() && empty >= 5 => {
                     return Err(Fault::Service(ServiceFault::Other(
                         "the service listed no files for the torrent".into(),
@@ -346,6 +391,7 @@ impl RemoteTorrent {
                     name,
                     files,
                     partial,
+                    some_left,
                 } => {
                     if partial {
                         let max = premiumize::MAX_FOLDERS;
@@ -354,7 +400,7 @@ impl RemoteTorrent {
                             files.len()
                         ));
                     }
-                    break (name, files);
+                    break (name, files, some_left);
                 }
                 Status::Failed(f) => return Err(Fault::Service(f)),
                 Status::Working { progress, what } => {
@@ -378,9 +424,10 @@ impl RemoteTorrent {
             }
         };
         self.shared.lock().unwrap().working = None;
-        // Several files in the torrent: also when only one of them was ticked (it keeps its
-        // place in the torrent's folder, as when downloaded from peers).
-        let multi = files.len() > 1 || order.files.is_some();
+        // Several files in the torrent: also when only one of them was ticked, or left by the
+        // excluded names (it keeps its place in the torrent's folder, as when downloaded from
+        // peers).
+        let multi = files.len() > 1 || order.files.is_some() || some_left;
         let files = match &order.files {
             // Real-Debrid was asked for those only (`selectFiles`): its list is theirs.
             Some(_) if s.account.service == ServiceKind::RealDebrid => {
@@ -401,10 +448,22 @@ impl RemoteTorrent {
                 files
             }
             None => {
-                self.note(format!(
-                    "{service} has the torrent: {} file(s), downloading them",
-                    files.len()
-                ));
+                let all = files.len();
+                let files: Vec<RemoteFile> = files
+                    .into_iter()
+                    .filter(|f| !order.skip.as_ref().is_some_and(|s| s.skips(&f.path, &name)))
+                    .collect();
+                if files.is_empty() {
+                    return Err(Fault::Service(ServiceFault::EveryFileExcluded));
+                }
+                self.note(if files.len() == all {
+                    format!("{service} has the torrent: {all} file(s), downloading them")
+                } else {
+                    format!(
+                        "{service} has the torrent: {all} file(s), downloading {} (the others are excluded file names)",
+                        files.len()
+                    )
+                });
                 files
             }
         };
@@ -516,6 +575,9 @@ impl RemoteTorrent {
                         if let Some(d) = &self.shared.lock().unwrap().current {
                             d.cancel();
                         }
+                        // Ready on every turn from now on: without a pause, the loop keeps the
+                        // worker the file needs to end.
+                        tokio::time::sleep(Duration::from_millis(1)).await;
                     }
                 }
                 let sh = self.shared.lock().unwrap();
@@ -769,10 +831,26 @@ pub(crate) struct RdFile {
 }
 
 /// Real-Debrid's `selectFiles` value for the files ticked in Add torrent: `all`, or their ids,
-/// comma-separated (matched by path). Err: a ticked path it doesn't list.
-pub(crate) fn rd_selection(i: &RdInfo, wanted: Option<&[String]>) -> Result<String, String> {
+/// comma-separated (matched by path); with none ticked, the files `skip` doesn't leave out. Err:
+/// a ticked path it doesn't list, or every file left out.
+pub(crate) fn rd_selection(
+    i: &RdInfo,
+    wanted: Option<&[String]>,
+    skip: Option<&Skip>,
+) -> Result<String, ServiceFault> {
     let Some(wanted) = wanted else {
-        return Ok("all".into());
+        let kept: Vec<String> = i
+            .files
+            .iter()
+            .filter(|f| !skip.is_some_and(|s| s.skips(&f.path, &i.filename)))
+            .map(|f| f.id.to_string())
+            .collect();
+        return match kept.len() {
+            // Nothing left out (or no list yet): the service's own word for every file.
+            n if n == i.files.len() => Ok("all".into()),
+            0 => Err(ServiceFault::EveryFileExcluded),
+            _ => Ok(kept.join(",")),
+        };
     };
     let mut ids = Vec::new();
     for w in wanted {
@@ -783,7 +861,7 @@ pub(crate) fn rd_selection(i: &RdInfo, wanted: Option<&[String]>) -> Result<Stri
             .map(|f| f.id)
             .collect();
         if found.is_empty() {
-            return Err(w.clone());
+            return Err(ServiceFault::ChosenFileMissing(w.clone()));
         }
         ids.extend(found);
     }
@@ -798,6 +876,7 @@ pub(crate) fn rd_status(i: RdInfo) -> Status {
     match i.status.as_str() {
         "downloaded" => {
             let chosen: Vec<&RdFile> = i.files.iter().filter(|f| f.selected == 1).collect();
+            let some_left = !chosen.is_empty() && chosen.len() < i.files.len();
             // One link per chosen file, in order; otherwise (packed in an archive) the service
             // names each link's file itself.
             let files = if chosen.len() == i.links.len() {
@@ -824,6 +903,7 @@ pub(crate) fn rd_status(i: RdInfo) -> Status {
                 name: i.filename,
                 files,
                 partial: false,
+                some_left,
             }
         }
         "magnet_error" | "dead" => Status::Failed(F::TorrentUnavailable),
@@ -993,6 +1073,22 @@ mod tests {
         );
     }
 
+    /// The excluded names see a file's path in the torrent, whether the service puts it under
+    /// the torrent's name or not: a torrent called "sample pack" isn't left out whole by
+    /// `*sample*`.
+    #[test]
+    fn a_left_out_file_is_told_by_its_path_inside_the_torrent() {
+        let skip = Skip::new(|p| p.contains("sample"));
+        assert!(!skip.skips("/sample pack/a.mkv", "sample pack"));
+        assert!(skip.skips("/sample pack/sample/a.mkv", "sample pack"));
+        assert!(skip.skips("sample/a.mkv", "Show"));
+        assert!(!skip.skips("a.mkv", "sample pack"));
+        // A torrent of one file is its name.
+        assert!(skip.skips("/sample.mkv", "sample.mkv"));
+        let seen = Skip::new(|p| p == "Subs/en.srt");
+        assert!(seen.skips("Show\\Subs\\en.srt", "Show"));
+    }
+
     #[test]
     fn real_debrid_is_sent_the_ticked_files_ids() {
         let info: RdInfo = serde_json::from_str(
@@ -1001,14 +1097,33 @@ mod tests {
             {"id":7,"path":"/sub/b.srt","bytes":1,"selected":0}]}"#,
         )
         .unwrap();
-        assert_eq!(rd_selection(&info, None), Ok("all".into()));
+        assert_eq!(rd_selection(&info, None, None), Ok("all".into()));
         assert_eq!(
-            rd_selection(&info, Some(&["sub/b.srt".into(), "a.mkv".into()])),
+            rd_selection(&info, Some(&["sub/b.srt".into(), "a.mkv".into()]), None),
             Ok("1,7".into())
         );
         assert_eq!(
-            rd_selection(&info, Some(&["a.mkv".into(), "nope".into()])),
-            Err("nope".into())
+            rd_selection(&info, Some(&["a.mkv".into(), "nope".into()]), None),
+            Err(ServiceFault::ChosenFileMissing("nope".into()))
+        );
+        // Nothing ticked (a magnet link sent as it is): the excluded names' files stay out.
+        let skip = |end: &'static str| Skip::new(move |p| p.ends_with(end));
+        assert_eq!(
+            rd_selection(&info, None, Some(&skip(".nfo"))),
+            Ok("1,7".into())
+        );
+        assert_eq!(
+            rd_selection(&info, None, Some(&skip(".exe"))),
+            Ok("all".into())
+        );
+        assert_eq!(
+            rd_selection(&info, None, Some(&Skip::new(|_| true))),
+            Err(ServiceFault::EveryFileExcluded)
+        );
+        // What was ticked wins over the list.
+        assert_eq!(
+            rd_selection(&info, Some(&["x.nfo".into()]), Some(&skip(".nfo"))),
+            Ok("2".into())
         );
     }
 

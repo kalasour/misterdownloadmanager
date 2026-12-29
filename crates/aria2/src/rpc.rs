@@ -13,6 +13,8 @@ use std::cell::{Cell, RefCell};
 use mdm_ipc::aria2::{Act, Add, Answer, Ask, Change, Row, Snapshot};
 use serde_json::{Map, Value, json};
 
+use crate::refusal::{self, Refusal};
+
 /// The aria2 version MDM answers as (its last release's): programs that check it find the
 /// methods they expect. `aria2.getVersion` names MDM too.
 pub const ARIA2_VERSION: &str = "1.37.0";
@@ -94,6 +96,7 @@ impl Fault {
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const NO_METHOD: i64 = -32601;
+const UNAUTHORIZED: &str = "Unauthorized";
 
 /// The secret, and how this request's caller stands.
 pub struct Auth<'a> {
@@ -221,6 +224,8 @@ pub struct Calls<'a> {
     snap: RefCell<Option<Snapshot>>,
     /// A call changed something (the server looks for notifications at once).
     pub changed: Cell<bool>,
+    /// What was refused, for MDM's log: each once, [`refusal::MOST`] at most.
+    refusals: RefCell<Vec<Refusal>>,
 }
 
 impl<'a> Calls<'a> {
@@ -232,18 +237,48 @@ impl<'a> Calls<'a> {
             local,
             snap: RefCell::new(None),
             changed: Cell::new(false),
+            refusals: RefCell::default(),
         }
+    }
+
+    /// What was refused so far.
+    pub fn refusals(&self) -> Vec<Refusal> {
+        self.refusals.borrow().clone()
+    }
+
+    fn note(&self, r: Refusal) {
+        let mut all = self.refusals.borrow_mut();
+        if all.len() < refusal::MOST && !all.contains(&r) {
+            all.push(r);
+        }
+    }
+
+    /// Notes the refusal of a call to `method`. A wrong secret's is noted where it is read.
+    fn note_fault(&self, method: &str, f: &Fault) {
+        if f.message != UNAUTHORIZED {
+            self.note(Refusal::of(method, &f.message));
+        }
+    }
+
+    /// The answer to a request refused before its method was read, noted.
+    fn refused(&self, id: Value, f: Fault) -> Value {
+        self.note_fault("", &f);
+        reply(id, Err(f))
     }
 
     /// The answer to `body` (one request, or a batch), as JSON.
     pub fn handle(&self, body: &[u8]) -> String {
         if let Some(why) = too_big(body) {
-            return reply(Value::Null, Err(fault(INVALID_REQUEST, why))).to_string();
+            return self
+                .refused(Value::Null, fault(INVALID_REQUEST, why))
+                .to_string();
         }
         let v: Value = match serde_json::from_slice(body) {
             Ok(v) => v,
             Err(_) => {
-                return reply(Value::Null, Err(fault(PARSE_ERROR, "Parse error"))).to_string();
+                return self
+                    .refused(Value::Null, fault(PARSE_ERROR, "Parse error"))
+                    .to_string();
             }
         };
         self.handle_value(v).to_string()
@@ -253,7 +288,7 @@ impl<'a> Calls<'a> {
     pub fn handle_value(&self, v: Value) -> Value {
         match v {
             Value::Array(calls) if calls.is_empty() || calls.len() > MAX_CALLS => {
-                reply(Value::Null, Err(fault(INVALID_REQUEST, "Invalid Request")))
+                self.refused(Value::Null, fault(INVALID_REQUEST, "Invalid Request"))
             }
             Value::Array(calls) => Value::Array(calls.into_iter().map(|c| self.one(c)).collect()),
             other => self.one(other),
@@ -272,15 +307,20 @@ impl<'a> Calls<'a> {
             None => None,
             Some(p) => {
                 let Some(raw) = decode_get_params(p) else {
-                    return reply(Value::Null, Err(fault(PARSE_ERROR, "Parse error"))).to_string();
+                    return self
+                        .refused(Value::Null, fault(PARSE_ERROR, "Parse error"))
+                        .to_string();
                 };
                 if let Some(why) = too_big(&raw) {
-                    return reply(Value::Null, Err(fault(INVALID_REQUEST, why))).to_string();
+                    return self
+                        .refused(Value::Null, fault(INVALID_REQUEST, why))
+                        .to_string();
                 }
                 match serde_json::from_slice(&raw) {
                     Ok(v) => Some(v),
                     Err(_) => {
-                        return reply(Value::Null, Err(fault(PARSE_ERROR, "Parse error")))
+                        return self
+                            .refused(Value::Null, fault(PARSE_ERROR, "Parse error"))
                             .to_string();
                     }
                 }
@@ -296,7 +336,8 @@ impl<'a> Calls<'a> {
                 "params": p.unwrap_or(Value::Array(Vec::new())),
             }),
             _ => {
-                return reply(Value::Null, Err(fault(INVALID_REQUEST, "Invalid Request")))
+                return self
+                    .refused(Value::Null, fault(INVALID_REQUEST, "Invalid Request"))
                     .to_string();
             }
         };
@@ -305,22 +346,25 @@ impl<'a> Calls<'a> {
 
     fn one(&self, call: Value) -> Value {
         let Value::Object(mut m) = call else {
-            return reply(Value::Null, Err(fault(INVALID_REQUEST, "Invalid Request")));
+            return self.refused(Value::Null, fault(INVALID_REQUEST, "Invalid Request"));
         };
         let id = m.remove("id").unwrap_or(Value::Null);
         let id = match id {
             Value::Null | Value::String(_) | Value::Number(_) => id,
-            _ => return reply(Value::Null, Err(fault(INVALID_REQUEST, "Invalid Request"))),
+            _ => return self.refused(Value::Null, fault(INVALID_REQUEST, "Invalid Request")),
         };
         let Some(Value::String(method)) = m.remove("method") else {
-            return reply(id, Err(fault(INVALID_REQUEST, "Invalid Request")));
+            return self.refused(id, fault(INVALID_REQUEST, "Invalid Request"));
         };
-        let params = match m.remove("params") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(p)) => p,
-            Some(_) => return reply(id, Err(Fault::aria2("params must be an array"))),
+        let result = match m.remove("params") {
+            None | Some(Value::Null) => self.call(&method, Vec::new(), false),
+            Some(Value::Array(p)) => self.call(&method, p, false),
+            Some(_) => Err(Fault::aria2("params must be an array")),
         };
-        reply(id, self.call(&method, params, false))
+        if let Err(f) = &result {
+            self.note_fault(&method, f);
+        }
+        reply(id, result)
     }
 
     /// One method's result.
@@ -348,9 +392,15 @@ impl<'a> Calls<'a> {
         }
         match token {
             Some(t) if self.auth.right(&t) => {}
-            _ => {
+            given => {
                 self.auth.wrong.set(true);
-                return Err(Fault::aria2("Unauthorized"));
+                let why = match given {
+                    None => "no secret was sent",
+                    Some(_) if self.auth.paced => "too soon after a wrong secret: not read",
+                    Some(_) => "a wrong secret",
+                };
+                self.note(Refusal::secret(method, why));
+                return Err(Fault::aria2(UNAUTHORIZED));
             }
         }
         let p = Params(&params);
@@ -484,6 +534,7 @@ impl<'a> Calls<'a> {
         }
         let mut out = Vec::with_capacity(calls.len());
         for c in calls {
+            let mut of = "system.multicall".to_owned();
             let got = match c {
                 Value::Object(mut m) => match (m.remove("methodName"), m.remove("params")) {
                     (Some(Value::String(name)), params) => {
@@ -492,7 +543,8 @@ impl<'a> Calls<'a> {
                             Some(Value::Array(p)) => Ok(p),
                             Some(_) => Err(Fault::aria2("params must be an array")),
                         };
-                        params.and_then(|p| self.call(&name, p, true))
+                        of = name;
+                        params.and_then(|p| self.call(&of, p, true))
                     }
                     _ => Err(Fault::aria2("methodName is needed")),
                 },
@@ -500,7 +552,10 @@ impl<'a> Calls<'a> {
             };
             out.push(match got {
                 Ok(v) => json!([v]),
-                Err(f) => json!({ "code": f.code, "message": f.message }),
+                Err(f) => {
+                    self.note_fault(&of, &f);
+                    json!({ "code": f.code, "message": f.message })
+                }
             });
         }
         Ok(Value::Array(out))
@@ -1104,6 +1159,123 @@ mod tests {
         assert!(auth.wrong.get());
     }
 
+    /// What the log says of `body`'s refusals, sent by a caller `paced` or not.
+    fn logged(app: &App, body: &Value, paced: bool) -> Vec<String> {
+        let auth = Auth::new(SECRET, paced);
+        let info = info();
+        let c = Calls::new(app, &auth, &info, true);
+        c.handle(body.to_string().as_bytes());
+        c.refusals().iter().map(Refusal::to_string).collect()
+    }
+
+    #[test]
+    fn the_log_says_why_and_nothing_the_caller_sent() {
+        let app = App::default();
+        app.rows
+            .lock()
+            .unwrap()
+            .push(row("00000000000000a1", "active"));
+        let token = format!("token:{SECRET}");
+        let url = "https://private-host.example/private-file?sig=private-sig";
+        let add = |opts: Value| json!({"id": 1, "method": "aria2.addUri", "params": [token, [url], opts]});
+        let one =
+            |method: &str, params: Value| json!({"id": 1, "method": method, "params": params});
+        let cases = [
+            // The secret: not sent, wrong.
+            (
+                one("aria2.addUri", json!([[url]])),
+                "aria2.addUri: no secret was sent",
+            ),
+            (
+                one("aria2.addUri", json!(["token:private-guess", [url]])),
+                "aria2.addUri: a wrong secret",
+            ),
+            // An option's value, its name.
+            (
+                add(json!({"dir": "private-folder"})),
+                "aria2.addUri, option dir: a folder's whole path",
+            ),
+            (
+                add(json!({"header": ["Cookie: private-cookie", "private header: x"]})),
+                "aria2.addUri, option header: not a header's name",
+            ),
+            (
+                add(json!({"split": "private-9999"})),
+                "aria2.addUri, option split: a number from 1 to 128",
+            ),
+            (
+                add(json!({"gid": "00000000000000a1"})),
+                "aria2.addUri: the GID is in use",
+            ),
+            // The address, the download, the method, the request.
+            (
+                one("aria2.addUri", json!([token, ["private://private-host/x"]])),
+                "aria2.addUri: MDM downloads http, https, ftp and magnet addresses",
+            ),
+            (
+                one("aria2.tellStatus", json!([token, "private-gid"])),
+                "aria2.tellStatus: not a GID",
+            ),
+            (
+                one("aria2.unpause", json!([token, "00000000000000ff"])),
+                "aria2.unpause: the GID is not found",
+            ),
+            (
+                one("aria2.shutdown", json!([token])),
+                "aria2.shutdown: Method not found",
+            ),
+            (
+                one("private.method", json!([token])),
+                "an unknown method: Method not found",
+            ),
+            (
+                one("aria2.addUri", json!({"private": url})),
+                "aria2.addUri: params must be an array",
+            ),
+            (json!([]), "a request: Invalid Request"),
+            // A call inside a multicall is named itself.
+            (
+                one(
+                    "system.multicall",
+                    json!([[
+                        {"methodName": "aria2.getVersion", "params": [token]},
+                        {"methodName": "aria2.pause", "params": [token]},
+                    ]]),
+                ),
+                "aria2.pause: a GID is needed",
+            ),
+        ];
+        for (body, want) in &cases {
+            let got = logged(&app, body, false);
+            assert_eq!(got, [*want], "{body}");
+            assert!(!want.contains("private-") && !want.contains(SECRET));
+        }
+        assert_eq!(
+            logged(&app, &one("aria2.getVersion", json!([token])), true),
+            ["aria2.getVersion: too soon after a wrong secret: not read"]
+        );
+        // Answered: nothing to say.
+        assert!(logged(&app, &one("aria2.getVersion", json!([token])), false).is_empty());
+        // The same refusal once, however often it came; a few different ones at most.
+        let same: Vec<Value> = (0..200)
+            .map(|_| one("aria2.pause", json!([token])))
+            .collect();
+        assert_eq!(logged(&app, &json!(same), false).len(), 1);
+        let many: Vec<Value> = METHODS.iter().map(|&m| one(m, json!({}))).collect();
+        assert_eq!(logged(&app, &json!(many), false).len(), refusal::MOST);
+    }
+
+    #[test]
+    fn a_refusal_in_words_not_listed_says_none_of_them() {
+        let r = Refusal::of(
+            "aria2.addUri",
+            "no: https://private-host.example/private-file",
+        );
+        assert_eq!(r.reason, refusal::OTHER);
+        assert_eq!(r.option, None);
+        assert!(!r.to_string().contains("private"));
+    }
+
     #[test]
     fn bad_requests_get_json_rpc_errors() {
         let app = App::default();
@@ -1179,7 +1351,7 @@ mod tests {
             json!([["file:///etc/passwd"]]),
             json!([["sftp://a.example/x"]]),
             json!(["https://a.example/not-in-an-array"]),
-            json!([["https://a.example/"], {"bad-option": "1"}]),
+            json!([["https://a.example/"], {"split": "0"}]),
         ] {
             assert_eq!(
                 call(&app, "aria2.addUri", bad.clone())["error"]["code"],

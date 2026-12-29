@@ -11,8 +11,10 @@ pub mod download;
 pub mod fault;
 pub mod folder;
 pub mod ftp;
+pub mod headertext;
 pub mod hosts;
 pub mod hub;
+mod kept;
 // Public for the fuzz targets (fuzz/): `links` and `declared_videos` without a network.
 pub mod html;
 pub mod limiter;
@@ -24,6 +26,7 @@ pub mod planner;
 pub mod ram;
 pub mod remotezip;
 pub mod repair;
+pub mod ruleheaders;
 pub mod server;
 pub mod sites;
 #[doc(hidden)]
@@ -40,8 +43,9 @@ pub use download::{
     Destination, Download, Error, Event, FileHook, FreshCheck, FreshExpect, FreshMismatch,
     KeptAnswer, NetKind, Options, Outcome, ProbeInfo, Proxy, Request, Snapshot,
     check_fresh_address, fetch, fetch_while, fresh_link_on_page, hop_client, http_client,
-    page_links, page_videos, probe, probe_kept, supported,
+    is_bot_check, page_links, page_videos, probe, probe_kept, scoped_headers, supported,
 };
+pub use headertext::header_value;
 pub use html::{DeclaredVideo, DeclaredVideos};
 pub use mirrors::{MirrorProblem, MirrorState, MirrorView};
 pub use net::{NetError, Route};

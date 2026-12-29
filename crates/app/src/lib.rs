@@ -24,11 +24,13 @@ mod deferred_rename;
 mod deleter;
 mod derive;
 mod dialogs;
+mod direction;
 mod diskwatch;
 mod dropread;
 mod droptarget;
 mod edition;
 mod errors;
+mod excludednames;
 mod extension;
 mod extractq;
 mod fileclip;
@@ -49,6 +51,7 @@ mod hold;
 mod hotkey;
 mod i18n;
 mod icons;
+mod infohash;
 mod interrupted;
 mod langpick;
 mod launch;
@@ -56,6 +59,7 @@ mod linkparts;
 mod list;
 mod listbackup;
 mod listbench;
+mod logo;
 mod lookwatch;
 mod metered;
 mod model;
@@ -76,6 +80,8 @@ mod preview;
 mod progress;
 mod properties;
 mod queue;
+#[cfg(any(test, target_os = "macos"))]
+mod quicklook;
 mod quota;
 mod recent;
 mod refreshdlg;
@@ -112,22 +118,26 @@ mod startcheck;
 mod stats;
 mod statswin;
 mod store;
+mod swarm;
 mod sysprogress;
 // Off-screen test copies: pointer steps played into the main window (#2692's checks).
 mod testpointer;
 mod theme;
 mod themefile;
 mod themeicons;
+mod toolbar;
 mod torrent_ownership;
 mod torrent_rename;
 mod torrentdlg;
 mod torrentfiles;
 mod torrents;
+mod torrentsleft;
 mod torrentwatch;
 mod transfer;
 mod trash;
 #[cfg(not(target_os = "android"))]
 mod tray;
+mod undeleted;
 // Android has no notification-area icon: the app's ongoing notification stands for it there.
 #[cfg(target_os = "android")]
 #[path = "tray/none.rs"]
@@ -153,6 +163,7 @@ mod videodlg;
 mod videolookup;
 mod videoplace;
 mod wake;
+mod watchdlg;
 mod webmark;
 mod whereis;
 #[cfg(windows)]
@@ -197,10 +208,11 @@ pub fn window_builder() -> egui::ViewportBuilder {
 pub const MAIN_TITLE: &str = concat!("Mister Download Manager ", env!("CARGO_PKG_VERSION"));
 
 /// The app icon (art/, made with ChatGPT; sizes by tools/icon/build_icon.py), for windows that
-/// show one as IDM's do: the 256 px size, which the system scales down for the title bar, the
-/// taskbar and Alt+Tab at any display scaling. On macOS none: the Dock keeps the app bundle's own
-/// icon (AppIcon.icns, every size, tools/installer/build-macos.sh), which an icon set at run
-/// time would replace.
+/// show one as IDM's do: the 256 px size, which Linux's window managers scale down. Windows shrank
+/// it badly (#3294): there each window gets the sizes it draws once it is framed
+/// (`win32::give_icons`), and this one only until then. On macOS none: the Dock keeps the app
+/// bundle's own icon (AppIcon.icns, every size, tools/installer/build-macos.sh), which an icon
+/// set at run time would replace.
 pub fn app_icon() -> std::sync::Arc<egui::IconData> {
     if cfg!(target_os = "macos") {
         // eframe takes an empty icon as "none" (AppTitleIconSetter).
@@ -208,19 +220,22 @@ pub fn app_icon() -> std::sync::Arc<egui::IconData> {
             std::sync::OnceLock::new();
         return NONE.get_or_init(Default::default).clone();
     }
-    app_picture()
-}
-
-/// The app icon's picture, the 256 px size, on every system: what MDM draws as a picture (the
-/// crash report window's heading). Not [`app_icon`], empty on macOS. The tray's icon takes the
-/// hand-made size it is drawn at instead (`tray::picture`, #1161).
-pub fn app_picture() -> std::sync::Arc<egui::IconData> {
     static ICON: std::sync::OnceLock<std::sync::Arc<egui::IconData>> = std::sync::OnceLock::new();
     ICON.get_or_init(|| {
-        let png = include_bytes!("../assets/icons/app/mdm-256.png");
-        std::sync::Arc::new(eframe::icon_data::from_png_bytes(png).unwrap_or_default())
+        std::sync::Arc::new(eframe::icon_data::from_png_bytes(logo::png(256)).unwrap_or_default())
     })
     .clone()
+}
+
+/// [`app_icon`] for a program's first window (the main one, the crash report's). None on Windows:
+/// eframe would shrink it itself and give it to whichever window is active once, over the sizes
+/// `win32::keep_window_icons` gives.
+pub fn main_icon() -> std::sync::Arc<egui::IconData> {
+    if cfg!(windows) {
+        std::sync::Arc::default()
+    } else {
+        app_icon()
+    }
 }
 
 /// Hands off the person's computer: nothing opens in their browser, file manager or programs
@@ -502,15 +517,18 @@ pub enum Start {
     /// queues and the Scheduler running. It stays in the notification area once MDM's icon is
     /// there, or shows minimized if none comes (app.rs `at_login`, decided there alone).
     Session,
-    /// Started hidden by the browser host or a background caller ([`mdm_ipc::FROM_HOST`], #1333):
-    /// the main window is hidden, without marking an OS session login.
+    /// Started hidden by the browser host or a background caller ([`mdm_ipc::FROM_HOST`], #1333),
+    /// or again while the window was hidden (`renderer::start_again`): the main window is hidden,
+    /// without marking an OS session login.
     Hidden,
-    /// Started with the session where a window can't be hidden (Wayland): minimized.
+    /// Started with the session where a window can't be hidden (a desktop with a dock or a
+    /// taskbar on Wayland), or again while the window was minimized
+    /// ([`renderer::START_MINIMIZED`]): minimized.
     Minimized,
 }
 
 /// How a start shows the main window: `at_login` when the startup entry started it, `hidden`
-/// when started hidden from host, `can_hide` where a window can be hidden (not on Wayland).
+/// when started hidden from host, `can_hide` where a window can be hidden ([`can_hide`]).
 fn start_mode(at_login: bool, hidden: bool, can_hide: bool) -> Start {
     match (at_login, hidden, can_hide) {
         (true, _, true) => Start::Session,
@@ -521,10 +539,10 @@ fn start_mode(at_login: bool, hidden: bool, can_hide: bool) -> Start {
     }
 }
 
-/// Whether a window can be hidden here (Wayland can't hide one: it can only be minimized).
+/// Whether a window can be hidden here (`unix::can_hide_main_window`).
 fn can_hide() -> bool {
     #[cfg(target_os = "linux")]
-    return !unix::on_wayland();
+    return unix::can_hide_main_window();
     #[cfg(not(target_os = "linux"))]
     true
 }
@@ -546,6 +564,9 @@ pub fn main() -> std::process::ExitCode {
     // PAC's myIpAddress from the routing table, not a UDP socket (a firewall prompt, #35).
     #[cfg(windows)]
     mdm_engine::net::set_source_lookup(win32::source_address);
+    // yt-dlp, ffmpeg and the other helpers fail with a status instead of Windows' own dialog.
+    #[cfg(windows)]
+    mdm_tools::proc::set_quiet_start(win32::without_error_dialogs);
     // Whether paths may pass Windows' MAX_PATH (#1102): names are fitted to it while they may
     // not. Linux and macOS have no such switch, only their own fixed limits (naming::Limits).
     #[cfg(windows)]
@@ -777,6 +798,7 @@ fn app() -> eframe::Result {
     // Its language and Options' subtitles: the menu's answers about found videos are given
     // from now on (before, they are `pending`, and the browser asks again).
     i18n::set_lang(loaded.settings.language.as_deref());
+    direction::set(loaded.settings.layout_direction);
     menu.lock().set_sub_pref(&loaded.settings.video_subs);
     // View → Interface size (#262), or MDM_ZOOM=2 (everything drawn twice as large: sharp 2×
     // screenshots, the windows' sizing at high display scaling). The window is made before the
@@ -850,7 +872,15 @@ fn app() -> eframe::Result {
     // Started with the session (#226) or from host (#1333): in the notification area, not in
     // front, where a window can be hidden (Linux: known once the window system is chosen above,
     // with the saved choice).
-    let start = start_mode(at_login, from_host, can_hide());
+    let start = match start_mode(at_login, from_host, can_hide()) {
+        // Started again while the window was minimized (a lost graphics card).
+        Start::Shown if args.iter().any(|a| a == renderer::START_MINIMIZED) => Start::Minimized,
+        start => start,
+    };
+    renderer::note_window(
+        matches!(start, Start::Session | Start::Hidden),
+        start == Start::Minimized,
+    );
     // Secrets from before (sealed, or kept as they were) go to the system's keychain now; the
     // list is saved with their references once it holds them (secrets.rs, #44).
     let _ = loaded.settings.for_disk();
@@ -883,7 +913,7 @@ fn app() -> eframe::Result {
             .with_inner_size(size)
             .with_min_inner_size(min)
             .with_maximized(loaded.settings.window_maximized && !offscreen())
-            .with_icon(app_icon()),
+            .with_icon(main_icon()),
     );
     if let Some([x, y, ..]) = saved {
         viewport = viewport.with_position([x as f32, y as f32]);
@@ -921,7 +951,7 @@ fn app() -> eframe::Result {
         if start == Start::Session {
             tracing::info!("started with the session: hidden");
         } else {
-            tracing::info!("started from host: hidden");
+            tracing::info!("started from host, or again as it was: hidden");
         }
         viewport = viewport.with_visible(false);
     }
@@ -943,6 +973,10 @@ fn app() -> eframe::Result {
         // Linux: X11 (XWayland) over Wayland when both are there, so menus open where clicked.
         #[cfg(target_os = "linux")]
         event_loop_builder: unix::event_loop_hook(),
+        // Windows: the wheel reaches a drop-down list under the pointer whatever the system's
+        // "Scroll inactive windows" says.
+        #[cfg(windows)]
+        event_loop_builder: Some(win32::event_loop_hook()),
         #[cfg(target_os = "macos")]
         event_loop_builder: menu_bar_only.then(unix::login_event_loop_hook),
         ..Default::default()
@@ -952,6 +986,14 @@ fn app() -> eframe::Result {
         win32::set_main_window(cc);
         #[cfg(target_os = "linux")]
         unix::set_main_window(cc);
+        // A Wayland window comes on the screen with its first frame, however it was built.
+        #[cfg(target_os = "linux")]
+        if matches!(start, Start::Session | Start::Hidden)
+            && unix::on_wayland()
+            && let Some(main) = cc.winit_window()
+        {
+            main.set_visible(false);
+        }
         scale::start(&cc.egui_ctx, z);
         // The phone's layout looked at on a desktop (MDM_PHONE): its dialogs in the window, as
         // Android has them (one window), not windows of their own.

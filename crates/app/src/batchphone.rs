@@ -260,10 +260,6 @@ impl Batch {
         };
         let edit = *edit;
         let out = kit::dialog(ctx, egui::Id::unique(("batch-phone-dialog", edit as u8)), d);
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.phone.dialog = None;
-            return;
-        }
         match out {
             DialogOut::Open => {}
             DialogOut::Chose(i) if edit == Edit::Folder => {

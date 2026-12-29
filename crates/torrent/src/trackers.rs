@@ -275,7 +275,11 @@ pub fn filter_magnet(magnet: &str, proxied: bool) -> String {
                 Some((k, v)) if k == "tr" => {
                     allowed(&v, proxied).then_some(std::borrow::Cow::Borrowed(pair))
                 }
-                Some((k, v)) if k == "xt" => Some(normalize_magnet_xt(pair, &v)),
+                // Only a BitTorrent hash: librqbit refuses the whole link for any other's.
+                Some((k, v)) if k == "xt" => v
+                    .get(..9)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("urn:btih:") || p == "urn:btmh:")
+                    .then(|| normalize_magnet_xt(pair, &v)),
                 Some((k, _)) if MAGNET_KEYS.contains(&k.as_ref()) => {
                     Some(std::borrow::Cow::Borrowed(pair))
                 }
@@ -825,6 +829,21 @@ mod tests {
             magnet_peers(&format!("magnet:?xt=urn:btih:abc{many}"), |_| true).len(),
             MAX_MAGNET_PEERS
         );
+    }
+
+    /// A link made for several networks (`urn:ed2k:`, `urn:sha1:`) is read by its BitTorrent
+    /// hash, wherever that stands among them.
+    #[test]
+    fn a_magnet_with_other_networks_hashes_keeps_its_bittorrent_one() {
+        let hash = "xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+        let link = format!(
+            "magnet:?xt=urn:ed2k:354B15E68FB8F36D7CD88FF94116CDC1&{hash}&dn=a\
+             &xt=urn:sha1:YNCKHTQCWBTRNJIV4WNAE52SJUQCZO5C"
+        );
+        assert!(librqbit::Magnet::parse(&link).is_err());
+        let out = filter_magnet(&link, false);
+        assert_eq!(out, format!("magnet:?{hash}&dn=a"));
+        assert!(librqbit::Magnet::parse(&out).unwrap().as_id20().is_some());
     }
 
     #[test]

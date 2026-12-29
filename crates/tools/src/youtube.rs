@@ -44,6 +44,8 @@ pub fn needs_sign_in(message: &str) -> bool {
 /// past (yt-dlp's message, or MDM's engine's for a stream)?
 /// - its bot check, "Sign in to confirm you're not a bot", which a signed-in session gets when
 ///   YouTube no longer takes its cookies;
+/// - "The page needs to be reloaded", its answer to a signed-in session it doubts (#2973, #3299:
+///   the same videos looked up fine without cookies, with the same yt-dlp);
 /// - 403 from its servers: the player API's at the look-up ("Unable to download API page: HTTP
 ///   Error 403"), googlevideo.com's for a stream (yt-dlp's "unable to download video data: HTTP
 ///   Error 403: Forbidden", the engine's "server answered 403 Forbidden", a piece's "the server
@@ -59,6 +61,7 @@ pub fn refused_signed_in(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
     [
         "not a bot",
+        "page needs to be reloaded",
         "http error 403",
         "answered 403",
         "link has expired",
@@ -104,7 +107,12 @@ mod tests {
             std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
         };
         // Refused as a signed-in viewer: a private window gets past these.
-        for name in ["stream-403.stderr", "bot-check.stderr", "api-403.stderr"] {
+        for name in [
+            "stream-403.stderr",
+            "bot-check.stderr",
+            "api-403.stderr",
+            "page-reload.stderr",
+        ] {
             let e = error(&fixture(name));
             assert!(refused_signed_in(&e), "{name}: {e}");
             assert!(!needs_sign_in(&e), "{name}: {e}");

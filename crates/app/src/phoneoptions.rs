@@ -573,8 +573,19 @@ impl App {
             s.grabber_hide_pages,
             |s| s.grabber_hide_pages = !s.grabber_hide_pages,
         );
-        // Not on Android: Click'n'Load (a page posting its links to 127.0.0.1:9666) needs a
-        // desktop browser on the same computer; a phone's apps can't reach MDM that way.
+        // From MDM's own browser only: Android stops an app soon after another is in front, so
+        // another browser's pages would find nothing listening (cnl.rs).
+        if crate::edition::CLICK_N_LOAD {
+            let r = Row::new(crate::i18n::t(CLICK_N_LOAD))
+                .summary(crate::i18n::t(
+                    // i18n: the phone's Settings → Link grabber: under "Accept Click'n'Load in MDM's browser"; Click'n'Load is a button on link sites that sends their links to a download manager
+                    "A link site's Click'n'Load button opens its links in Link grabber. MDM asks once for each site.",
+                ))
+                .trailing(Trailing::Switch(s.cnl_on));
+            if kit::row(ui, egui::Id::unique("phone-grabber-cnl"), &r).clicked() {
+                tap = MoreTap::Flip(|s| s.cnl_on = !s.cnl_on);
+            }
+        }
         let (depth_label, types_label) = folder_labels();
         value_row(
             ui,
@@ -1185,6 +1196,9 @@ fn set_proxy_mode(s: &mut Settings, mode: u8) {
     crate::options::note_proxy_choice(s, was, from_browser, true);
 }
 
+// i18n: the phone's Settings → Link grabber: a switch: a link site's Click'n'Load button, in the phone's own browser, hands its links to Link grabber
+pub(crate) const CLICK_N_LOAD: &str = crate::i18n::mark("Accept Click'n'Load in MDM's browser");
+
 /// Link grabber's folder settings as two rows' titles: how deep a folder is read, and the file
 /// types taken from it.
 fn folder_labels() -> (String, String) {
@@ -1583,10 +1597,23 @@ fn linked_line(ui: &mut Ui, id: egui::Id, parts: &[(&str, bool)]) -> Option<usiz
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
     let mut x = kit::start_x(rect, kit::dp::MARGIN);
     let mut y = rect.min.y + (h - line_h * rows as f32) / 2.0;
+    // On one line, the pieces run as the line reads: from its far end where that is against the
+    // layout.
+    let line: String = parts.iter().map(|(s, _)| *s).collect();
+    let turned = one && crate::direction::turned(&line);
+    let from_right = crate::direction::mirrored() != turned;
+    if turned {
+        x = if from_right { x + total } else { x - total };
+    }
     let mut tapped = None;
     for (k, (g, (text, link))) in galleys.into_iter().zip(parts).enumerate() {
         let gw = g.size().x;
-        let at = kit::from_start(x, y, gw, line_h);
+        let at = if one {
+            let left = if from_right { x - gw } else { x };
+            egui::Rect::from_min_size(egui::pos2(left, y), egui::vec2(gw, line_h))
+        } else {
+            kit::from_start(x, y, gw, line_h)
+        };
         if *link {
             let hit = at.expand2(egui::vec2(4.0, ((kit::dp::TOUCH - line_h) / 2.0).max(0.0)));
             let r = ui.interact(hit, id.with(("link", k)), egui::Sense::click());
@@ -1603,7 +1630,7 @@ fn linked_line(ui: &mut Ui, id: egui::Id, parts: &[(&str, bool)]) -> Option<usiz
         }
         ui.painter().galley(at.min, g, t.on_surface);
         if one {
-            x = if crate::i18n::rtl() { x - gw } else { x + gw };
+            x = if from_right { x - gw } else { x + gw };
         } else {
             y += line_h;
         }
@@ -1659,11 +1686,7 @@ impl App {
             48.0,
             48.0,
         );
-        egui::Image::from_bytes(
-            "bytes://mdm-48.png",
-            include_bytes!("../assets/icons/app/mdm-48.png"),
-        )
-        .paint_at(ui, icon);
+        crate::logo::paint(ui, icon);
         let tx = kit::start_x(head, kit::dp::MARGIN + 64.0);
         let ty = head.center().y - (name.size().y + ver.size().y) / 2.0;
         let nh = name.size().y;
@@ -1897,6 +1920,12 @@ impl App {
         if kit::row(ui, egui::Id::unique("phone-rule-browser"), &r).clicked() {
             p.edit.browser_like = !p.edit.browser_like;
         }
+        let r = Row::new(crate::i18n::t(crate::requestedit::HTTP_TOO))
+            .summary(crate::i18n::t(crate::requestedit::HTTP_TOO_WHAT))
+            .trailing(Trailing::Switch(p.edit.http_too));
+        if kit::row(ui, egui::Id::unique("phone-rule-http"), &r).clicked() {
+            p.edit.http_too = !p.edit.http_too;
+        }
         let r = Row::new(crate::i18n::t("Proxy / Socks"))
             .summary(crate::i18n::t(PROXY_CHOICES[p.edit.proxy.min(2)]));
         if kit::row(ui, egui::Id::unique("phone-rule-proxy"), &r).clicked() {
@@ -2000,6 +2029,7 @@ impl App {
                         site,
                         user_agent: e.user_agent.unwrap_or_default(),
                         browser_like: e.browser_like,
+                        http_too: e.http_too,
                         headers: e.headers,
                         proxy: e.proxy,
                         proxy_user: e.proxy_login.0,

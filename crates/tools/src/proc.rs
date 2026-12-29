@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::working::{Limit, Watch, done_by};
+
 /// Lines of stderr kept for error messages.
 const TAIL: usize = 20;
 /// How many `WARNING:` lines a run keeps (`Spawned::warnings`).
@@ -215,7 +217,7 @@ pub struct LookedUp {
 /// (it looks for Deno alone) every video is dropped: "Requested format is not available". The
 /// same page without the cookies lists its qualities, so a look-up that fails this way and had
 /// cookies is made once more without them, as is a YouTube look-up refused for its signed-in
-/// viewer (#686: the bot check, a 403, a PO token; [`refused_with_cookies`]). An unreadable
+/// viewer (#686: the bot check, a page to reload, a 403, a PO token; [`refused_with_cookies`]). An unreadable
 /// configured browser store also gets one try without cookies (#2254). If the try fails,
 /// the first error is the one told.
 /// A look-up whose secure connection failed for a certificate yt-dlp doesn't trust is made once
@@ -224,17 +226,22 @@ pub struct LookedUp {
 /// so ([`impersonating`], #3370).
 ///
 /// Each try waits [`QUICK_SOCKET`] on a server first, then yt-dlp's own time ([`quick_first`]).
+///
+/// Each run ends after `timeout`; one that still works then (a slow phone running YouTube's
+/// JavaScript, a slow connection: #2736) goes on, up to [`crate::resolve::LOOK_UP_MOST`]
+/// (`crate::working`).
 pub fn look_up(
     exe: &Path,
     ours: &[String],
     url: &str,
     timeout: Duration,
 ) -> Result<LookedUp, ProcError> {
+    let limit = Limit::while_working(timeout, crate::resolve::LOOK_UP_MOST);
     // A plain file a server's program sends gets its real type (#695).
     let once = |args: &[String]| {
         quick_first(args, |args| {
-            output_warned(ytdlp(exe, &[], args, url)?, "yt-dlp", timeout)
-                .map(|(json, warnings)| (crate::resolve::typed_scripts(json), warnings))
+            to_the_end(ytdlp(exe, &[], args, url)?, "yt-dlp", limit)
+                .map(|(json, s)| (crate::resolve::typed_scripts(json), s.warnings()))
         })
     };
     // A page cut short on its way (Instagram's `IncompleteRead`, #2205) is read once more.
@@ -528,23 +535,31 @@ pub(crate) fn helper_net() -> mdm_engine::Options {
     }
 }
 
-/// The site rules that set a proxy (#1960, Options → Connection → Site rules): a helper's run for
-/// a page they name goes through the rule's proxy (or straight to the site) instead of
-/// [`PROXY`], as that page's downloads do.
-static SITE_PROXIES: std::sync::RwLock<Vec<mdm_ipc::siterules::SiteRule>> =
+/// Held by the tests that set the settings' proxy or the site rules, or build commands assuming
+/// there are none: each is one setting for the whole program, and the tests run at the same
+/// time.
+#[cfg(test)]
+pub(crate) static GLOBAL_PROXY: Mutex<()> = Mutex::new(());
+
+/// The site rules (#1778, Options → Connection → Site rules), as the helpers and the pieces of a
+/// video have them: a helper's run for a page they name goes through the rule's proxy (#1960,
+/// or straight to the site) instead of [`PROXY`], as that page's downloads do, and a stream's
+/// pieces and playlist on a host they name are asked with the rule's headers (#3285).
+static SITE_RULES: std::sync::RwLock<Vec<mdm_ipc::siterules::SiteRule>> =
     std::sync::RwLock::new(Vec::new());
 
-/// Keep the helpers on the site rules' proxies (cheap when they didn't change). The command
-/// line gives none when its own `--proxy` was given: that one for everything then.
+/// Keep the helpers and the pieces on the site rules (cheap when they didn't change). The
+/// command line gives them without their proxies when its own `--proxy` was given: that one for
+/// everything then.
 pub fn set_site_rules(rules: &[mdm_ipc::siterules::SiteRule]) {
-    let wanted: Vec<_> = rules
-        .iter()
-        .filter(|r| r.proxy.is_some())
-        .cloned()
-        .collect();
-    if *SITE_PROXIES.read().unwrap() != wanted {
-        *SITE_PROXIES.write().unwrap() = wanted;
+    if SITE_RULES.read().unwrap().as_slice() != rules {
+        *SITE_RULES.write().unwrap() = rules.to_vec();
     }
+}
+
+/// What the site rules give a request to `url`, as the helpers have them ([`set_site_rules`]).
+pub fn site_settings(url: &url::Url) -> mdm_ipc::siterules::Applied {
+    mdm_ipc::siterules::for_url(&SITE_RULES.read().unwrap(), &[], url)
 }
 
 /// A site rule's proxy for the engine (#1960): straight to the server, or through its proxy for
@@ -565,11 +580,7 @@ pub fn rule_proxy(proxy: &mdm_ipc::siterules::SiteProxy) -> mdm_engine::Proxy {
 /// The proxy the site rules give `url` (the first that names it and sets one), as the helpers
 /// have them ([`set_site_rules`]); None: Options'.
 pub fn site_proxy(url: &url::Url) -> Option<mdm_engine::Proxy> {
-    let rules = SITE_PROXIES.read().unwrap();
-    mdm_ipc::siterules::for_url(&rules, &[], url)
-        .proxy
-        .as_ref()
-        .map(rule_proxy)
+    site_settings(url).proxy.as_ref().map(rule_proxy)
 }
 
 /// How the proxy for a helper's run is given to it. A login is never put on the command line,
@@ -1200,6 +1211,9 @@ fn cookie_file_in(dir: &Path, text: &str) -> std::io::Result<CookieFile> {
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ));
+    // The name holds this process's id, which no other running process has: a file already
+    // there is a killed process's of the same (reused) id, and would fail `create_new`.
+    let _ = std::fs::remove_file(&path);
     let mut open = std::fs::OpenOptions::new();
     open.write(true).create_new(true);
     // The temporary folder is the user's own on Windows; elsewhere it may be shared.
@@ -1732,6 +1746,29 @@ static RUNNING: Mutex<Running> = Mutex::new(Running {
     groups: Vec::new(),
 });
 
+/// How this system starts a helper so that nothing it can't do stops at a dialog, installed by
+/// the app (Windows: SetErrorMode, in its win32.rs). Runs the start it is given, once.
+static QUIET_START: std::sync::OnceLock<fn(&mut dyn FnMut())> = std::sync::OnceLock::new();
+
+/// Install how helpers are started without the system's error dialogs. Windows shows one for a
+/// program whose library is missing ("avutil-61.dll was not found") and holds the program until
+/// someone answers it: yt-dlp waited for its ffmpeg, MDM for yt-dlp, and the download stood still
+/// instead of failing. What a helper starts itself follows it. Linux and macOS have no such
+/// dialog: a program that can't start ends at once.
+pub fn set_quiet_start(f: fn(&mut dyn FnMut())) {
+    let _ = QUIET_START.set(f);
+}
+
+/// Start `cmd`, without the system's error dialogs for it ([`set_quiet_start`]).
+fn start_quietly(cmd: &mut Command) -> std::io::Result<Child> {
+    let Some(quietly) = QUIET_START.get() else {
+        return cmd.spawn();
+    };
+    let mut child = None;
+    quietly(&mut || child = Some(cmd.spawn()));
+    child.unwrap_or_else(|| Err(std::io::Error::other("the program wasn't started")))
+}
+
 /// MDM ends (an Exit, the session's end, a command line's Ctrl+C or SIGTERM): every helper that
 /// runs ends with all it started, and none starts after. Windows' job objects end them with MDM
 /// in any case; on Linux and macOS each helper's process group is killed here, as nothing ends it
@@ -1771,6 +1808,8 @@ pub struct Spawned {
     /// Every `WARNING:` line (a few dozen at most): a subtitle yt-dlp couldn't get is said early,
     /// and the tail has moved past it by the end (#68).
     warnings: Arc<Mutex<Vec<String>>>,
+    /// The last `Retry-After` libcurl wrote on stderr, in a run asked for its traffic.
+    retry_after: Arc<Mutex<Option<Duration>>>,
     /// The stderr reader has read to the end (the helper and all it started closed it).
     stderr_done: Arc<std::sync::atomic::AtomicBool>,
     name: String,
@@ -1818,6 +1857,13 @@ impl Spawned {
     /// The tool's `WARNING:` lines so far, oldest first, without the word.
     pub fn warnings(&self) -> Vec<String> {
         self.warnings.lock().unwrap().clone()
+    }
+
+    /// Once it has ended: the `Retry-After` a site gave, when yt-dlp was asked for its traffic and
+    /// libcurl wrote it on stderr ([`crate::subs::retry_after`]).
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.settle();
+        *self.retry_after.lock().unwrap()
     }
 
     /// Once it has ended: its last `WARNING:` line, without the word (its last lines waited for,
@@ -1951,6 +1997,108 @@ pub fn runtime_missing_failure(message: &str) -> bool {
         .contains(&NO_JS_RUNTIME.to_ascii_lowercase())
 }
 
+/// Why a program asked its version didn't answer well ([`starts`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoStart {
+    /// In words: the system's reason it can't be started, or how it ended.
+    pub why: String,
+    /// The program's own files are at fault as far as can be told (one missing, damaged or
+    /// blocked), so a fresh copy may mend it. False for what the computer is short of just then
+    /// (time, memory), a program held for a moment ([`NoStart::busy`]), or MDM closing.
+    pub broken: bool,
+    /// Another program holds its file for a moment (Linux: "Text file busy").
+    pub busy: bool,
+}
+
+impl std::fmt::Display for NoStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+/// Whether the program `exe` starts and ends well asked `arg` (its version) within `wait`, run as
+/// a helper is ([`spawn`]); else why not. #3540: on Windows a program a library of which is missing
+/// or blocked ends at once with a status code (0xC0000135), and yt-dlp, finding its ffmpeg so,
+/// joins nothing.
+pub fn starts(exe: &Path, arg: &str, wait: Duration) -> Result<(), NoStart> {
+    let passing = |why: String| NoStart {
+        why,
+        broken: false,
+        busy: false,
+    };
+    // An emptied program: macOS hands a file it can't run to the shell, for which an empty one is
+    // a script that ends well.
+    if std::fs::metadata(exe).is_ok_and(|m| m.is_file() && m.len() == 0) {
+        return Err(NoStart {
+            why: "its file is empty".into(),
+            broken: true,
+            busy: false,
+        });
+    }
+    let mut cmd = program(exe);
+    cmd.arg(arg);
+    let mut s = match spawn(cmd, "the program") {
+        Ok(s) => s,
+        Err(ProcError::Start(_, e)) => {
+            use std::io::ErrorKind as K;
+            let busy = e.kind() == K::ExecutableFileBusy;
+            return Err(NoStart {
+                // No system error: MDM is closing.
+                broken: e.raw_os_error().is_some()
+                    && !busy
+                    && !matches!(e.kind(), K::OutOfMemory | K::WouldBlock),
+                busy,
+                why: e.to_string(),
+            });
+        }
+        Err(e) => return Err(passing(e.to_string())),
+    };
+    // What it says is read to the end, so a long answer never holds it on a full pipe.
+    if let Some(mut out) = s.child.stdout.take() {
+        std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
+    }
+    let until = Instant::now() + wait;
+    let status = loop {
+        match s.child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                s.kill();
+                return Err(passing(format!(
+                    "it didn't answer within {} s",
+                    wait.as_secs()
+                )));
+            }
+            Err(e) => return Err(passing(e.to_string())),
+        }
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let why = match status.code() {
+        // Windows' status codes for a program that couldn't run (an NTSTATUS, as Windows ends
+        // it): the ones a program's own libraries cause, named.
+        Some(code) if code < 0 => {
+            let code = code as u32;
+            let what = match code {
+                0xC000_0135 => " (a library it needs is missing)",
+                0xC000_0142 => " (a library it needs couldn't start)",
+                0xC000_007B => " (a library it needs is for another processor)",
+                0xC000_0005 => " (it crashed)",
+                _ => "",
+            };
+            format!("it ended at once with status 0x{code:08X}{what}")
+        }
+        Some(code) => format!("it ended with code {code}"),
+        None => "it was ended by a signal".into(),
+    };
+    Err(NoStart {
+        why,
+        broken: true,
+        busy: false,
+    })
+}
+
 /// Start `cmd` supervised: no window, in the job, stdout piped for the caller, stderr kept as a
 /// tail, with a PATH it can walk ([`with_usable_path`], #508), in a folder it can write that is
 /// also its TEMP ([`crate::workdir`], #834: never MDM's install folder).
@@ -1973,6 +2121,9 @@ pub fn spawn(mut cmd: Command, name: &str) -> Result<Spawned, ProcError> {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    // libcurl then writes the requests on stderr, cookies included: only yt-dlp's own lines are
+    // kept.
+    let traffic = cmd.get_args().any(|a| a == crate::video::TRAFFIC);
     // The helpers it runs, held before it starts (#1544).
     let hold = crate::autoupdate::Hold::of_command(&cmd);
     // Under the lock: `end_all` either came first (nothing starts) or finds it to end.
@@ -1984,9 +2135,7 @@ pub fn spawn(mut cmd: Command, name: &str) -> Result<Spawned, ProcError> {
             std::io::Error::other("Mister Download Manager is closing"),
         ));
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| ProcError::Start(name.to_owned(), e))?;
+    let mut child = start_quietly(&mut cmd).map_err(|e| ProcError::Start(name.to_owned(), e))?;
     #[cfg(windows)]
     let job = new_job().filter(|job| {
         use std::os::windows::io::AsRawHandle;
@@ -1994,11 +2143,22 @@ pub fn spawn(mut cmd: Command, name: &str) -> Result<Spawned, ProcError> {
     });
     let tail = Arc::new(Mutex::new(VecDeque::new()));
     let warnings = Arc::new(Mutex::new(Vec::new()));
+    let retry_after = Arc::new(Mutex::new(None));
     let stderr_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if let Some(err) = child.stderr.take() {
         let (tail, warnings, done) = (tail.clone(), warnings.clone(), stderr_done.clone());
+        let after = retry_after.clone();
         std::thread::spawn(move || {
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
+            // Read as bytes: a header that isn't UTF-8 must not end the reading.
+            for line in BufReader::new(err).split(b'\n').map_while(Result::ok) {
+                let line = String::from_utf8_lossy(&line);
+                let line = line.strip_suffix('\r').unwrap_or(&line).to_owned();
+                if traffic && !crate::subs::said_by_ytdlp(&line) {
+                    if let Some(wait) = crate::subs::retry_after(&line) {
+                        *after.lock().unwrap() = Some(wait);
+                    }
+                    continue;
+                }
                 if let Some(w) = line.strip_prefix("WARNING:") {
                     let mut ws = warnings.lock().unwrap();
                     if ws.len() < WARNINGS_KEPT {
@@ -2023,6 +2183,7 @@ pub fn spawn(mut cmd: Command, name: &str) -> Result<Spawned, ProcError> {
         child,
         tail,
         warnings,
+        retry_after,
         stderr_done,
         name: name.to_owned(),
         #[cfg(windows)]
@@ -2042,7 +2203,7 @@ pub fn output_warned(
     name: &str,
     timeout: Duration,
 ) -> Result<(Vec<u8>, Vec<String>), ProcError> {
-    to_the_end(cmd, name, timeout).map(|(out, s)| (out, s.warnings()))
+    to_the_end(cmd, name, Limit::fixed(timeout)).map(|(out, s)| (out, s.warnings()))
 }
 
 /// [`output`], with its last lines on stderr ([`Spawned::tail`]): what a tool says of its answer
@@ -2052,7 +2213,7 @@ pub fn output_said(
     name: &str,
     timeout: Duration,
 ) -> Result<(Vec<u8>, String), ProcError> {
-    to_the_end(cmd, name, timeout).map(|(out, s)| (out, s.tail()))
+    to_the_end(cmd, name, Limit::fixed(timeout)).map(|(out, s)| (out, s.tail()))
 }
 
 /// How long a helper's output is still read once the helper itself has ended (#1521). What it
@@ -2175,31 +2336,29 @@ enum Ended {
     Unknown(std::io::Error),
 }
 
-/// Whether `child` has ended, or run past `deadline`.
-fn ended_by(child: &mut Child, deadline: Instant) -> Option<Ended> {
+/// Whether `child` (`name`, a process group of its own) has ended, or its time is over.
+fn ended_by(child: &mut Child, name: &str, watch: &mut Watch) -> Option<Ended> {
     match child.try_wait() {
         Ok(Some(status)) => Some(Ended::Exited(status)),
-        Ok(None) if Instant::now() >= deadline => Some(Ended::Late),
+        Ok(None) if watch.over(name, || done_by(child.id())) => Some(Ended::Late),
         Ok(None) => None,
         Err(e) => Some(Ended::Unknown(e)),
     }
 }
 
-/// Run `cmd` to the end within `timeout` (killed on timeout): its stdout, and the helper, its
+/// Run `cmd` to the end within `limit` (killed past it): its stdout, and the helper, its
 /// stderr read to the end, when it ended well. Its stdout is read to its end, or for
 /// [`AFTER_END`] after the helper ended (#1521: what it started may hold it open).
-fn to_the_end(
-    cmd: Command,
-    name: &str,
-    timeout: Duration,
-) -> Result<(Vec<u8>, Spawned), ProcError> {
+fn to_the_end(cmd: Command, name: &str, limit: Limit) -> Result<(Vec<u8>, Spawned), ProcError> {
     let mut s = spawn(cmd, name)?;
     let mut output = Output::read(s.child.stdout.take().expect("piped"), 64 * 1024);
-    let deadline = Instant::now() + timeout;
+    let mut watch = Watch::new(limit);
     let mut stdout = Vec::new();
     let mut end = None;
     while let Some(chunk) = output.next_line(|| {
-        end = end.take().or_else(|| ended_by(&mut s.child, deadline));
+        end = end
+            .take()
+            .or_else(|| ended_by(&mut s.child, name, &mut watch));
         end.is_some()
     }) {
         stdout.extend(chunk);
@@ -2209,7 +2368,10 @@ fn to_the_end(
     }
     // Its output closed before it ended: waited for, within its time.
     let end = loop {
-        if let Some(end) = end.take().or_else(|| ended_by(&mut s.child, deadline)) {
+        if let Some(end) = end
+            .take()
+            .or_else(|| ended_by(&mut s.child, name, &mut watch))
+        {
             break end;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -2741,10 +2903,6 @@ mod tests {
         );
     }
 
-    /// Held by the tests that set the settings' proxy, or build commands assuming there is none:
-    /// it is one setting for the whole program, and the tests run at the same time.
-    static GLOBAL_PROXY: Mutex<()> = Mutex::new(());
-
     /// #363, the wiring: the setting reaches a real command line.
     #[test]
     fn yt_dlp_runs_through_the_settings_proxy() {
@@ -3202,6 +3360,24 @@ mod tests {
         // A look-up that had one says nothing of the kind.
         assert!(!missing_js_runtime(&node, false));
         assert!(!missing_js_runtime(&[], false));
+    }
+
+    /// #3540: an emptied program doesn't start, also on macOS, where the shell takes an empty file
+    /// that may be run for a script that ends well.
+    #[test]
+    fn an_emptied_program_does_not_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir
+            .path()
+            .join(format!("tool{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&exe, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let no = starts(&exe, "-version", Duration::from_secs(20)).unwrap_err();
+        assert!(no.broken && !no.busy, "{no:?}");
     }
 
     /// #508: a helper's PATH keeps its folders in their order and leaves out those that can't be
@@ -3690,6 +3866,35 @@ foreach ($d in $env:PATH.Split(';')) {
         assert!(matches!(err, ProcError::Timeout(_)), "{err}");
     }
 
+    /// #2736: a slow phone's look-up, here a stand-in that needs 3 s where 1 s is its usual time:
+    /// while it works (a little at a time, as yt-dlp reading over a slow connection) it isn't
+    /// stopped before the most it may take.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn a_helper_that_still_works_is_not_stopped() {
+        let shell = |script: &str| {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", script]);
+            c
+        };
+        let limit = Limit::while_working(Duration::from_secs(1), Duration::from_secs(120));
+        // In a process it started, as yt-dlp's JavaScript runtime.
+        let slow = "(for i in 1 2 3 4 5 6; do sleep 0.5; done); echo found";
+        let done = to_the_end(shell(slow), "stand-in", limit);
+        let said = match &done {
+            Ok((out, _)) => String::from_utf8_lossy(out).into_owned(),
+            Err(e) => e.to_string(),
+        };
+        assert_eq!(said, "found\n");
+        // Without the longer limit, the same helper is stopped.
+        let fixed = output(shell(slow), "stand-in", Duration::from_secs(1));
+        assert!(matches!(fixed, Err(ProcError::Timeout(_))), "{fixed:?}");
+        // Working for ever: stopped at the most it may take.
+        let most = Limit::while_working(Duration::from_secs(1), Duration::from_secs(2));
+        let busy = to_the_end(shell("while :; do :; done"), "stand-in", most).map(|(out, _)| out);
+        assert!(matches!(busy, Err(ProcError::Timeout(_))), "{busy:?}");
+    }
+
     /// #834: a helper (here a stand-in that prints where it runs and its temporary folders)
     /// starts in the helpers' folder, not in MDM's own working folder, and has it as TEMP, TMP
     /// and TMPDIR.
@@ -3967,6 +4172,32 @@ foreach ($d in $env:PATH.Split(';')) {
         let gone = dir.path().join("gone.txt");
         let (args, file) = plain.args_with(page, Some(&gone)).unwrap();
         assert!(!args.contains(&"--cookies".to_owned()) && file.is_none());
+    }
+
+    /// A cookie file a killed process left under the same process id (ids are reused) doesn't
+    /// fail the next run's.
+    #[test]
+    fn a_killed_runs_cookie_file_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = cookie_file_in(dir.path(), NETSCAPE).unwrap();
+        let name = first.0.file_name().unwrap().to_str().unwrap().to_owned();
+        let (id, n) = name
+            .trim_start_matches(COOKIE_FILE_PREFIX)
+            .trim_end_matches(".txt")
+            .split_once('-')
+            .unwrap();
+        let n: u64 = n.parse().unwrap();
+        // Every name the next runs could take, left behind as if by a killed run.
+        for k in 1..=200 {
+            std::fs::write(
+                dir.path()
+                    .join(format!("{COOKIE_FILE_PREFIX}{id}-{}.txt", n + k)),
+                "left behind",
+            )
+            .unwrap();
+        }
+        let next = cookie_file_in(dir.path(), NETSCAPE).unwrap();
+        assert_eq!(std::fs::read_to_string(&next.0).unwrap(), NETSCAPE);
     }
 
     /// Cookie files left by a run that never cleaned up are removed once old; a newer one, or a

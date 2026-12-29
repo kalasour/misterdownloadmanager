@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.MutableContextWrapper
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
@@ -34,6 +35,9 @@ import java.io.ByteArrayInputStream
 /** What a tab tells the screen showing it ([BrowserActivity]). */
 interface TabScreen {
     fun tabChanged(tab: BrowserTab)
+    /** A page starts to load in `tab`; [pageShown]: it says it is on the screen (PageLook). */
+    fun pageStarted(tab: BrowserTab)
+    fun pageShown(tab: BrowserTab)
     fun openTab(url: String, private: Boolean, from: BrowserTab?): BrowserTab
     fun download(tab: BrowserTab, url: String, userAgent: String?, disposition: String?, mime: String?, length: Long)
     fun linkMenu(tab: BrowserTab, link: String?, image: String?)
@@ -42,6 +46,8 @@ interface TabScreen {
     /** A link to another app, tapped in `tab`, opened there (or in `tab`, an address MDM itself would take): whether it went. */
     fun openOutside(tab: BrowserTab, url: String): Boolean
     fun closeTab(tab: BrowserTab)
+    /** A page's Click'n'Load post in `tab`: what the page is told. */
+    fun clickNLoad(tab: BrowserTab, path: String, body: String, origin: String): String
 }
 
 /**
@@ -87,6 +93,9 @@ object BrowserTabs {
         of(private).forEach { remove(it) }
     }
 
+    /** Every loaded page drawn without the graphics chip, or with it again. */
+    fun drawAll(software: Boolean) = tabs.forEach { (it.web as? PageView)?.software(software) }
+
     /** The usual tabs' addresses and titles, for the next start (private ones never). */
     fun saved(): String {
         val a = org.json.JSONArray()
@@ -102,6 +111,22 @@ class PageView(context: Context) : WebView(context) {
     /** The page's height left below the view's bottom, in the view's pixels (0 at its end). */
     fun roomBelow(): Int =
         (computeVerticalScrollRange() - computeVerticalScrollExtent() - computeVerticalScrollOffset()).coerceAtLeast(0)
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        DrawFault.draw(this, canvas)
+    }
+
+    /**
+     * Drawn without the phone's graphics chip, for a phone that leaves pages black with it (#2736):
+     * slower, and a video or WebGL inside the page isn't drawn (Chromium's
+     * android_webview/docs/software_draw_deprecated.md). A video gone full screen has a view of its
+     * own, which the chip still draws.
+     */
+    fun software(on: Boolean) {
+        val type = if (on) LAYER_TYPE_SOFTWARE else LAYER_TYPE_NONE
+        if (layerType != type) setLayerType(type, null)
+    }
 }
 
 /** One tab: its page (a WebView, while it is kept loaded), its counts and what it found. */
@@ -114,6 +139,19 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
     var thumb: Bitmap? = null
     var progress = 100
     var loading = false
+
+    /**
+     * Its WebView has something to show: a page came (or an error, a download, in its place).
+     * Until then WebView draws the page's area plain black on a dark phone, for as long as the
+     * site takes to answer (#3266, #3532), so the screen keeps its own spinner over it. A tab
+     * opened with no address has nothing to wait for.
+     */
+    var painted = false
+        private set
+
+    /** The graphics chip got this page back after a try without it (PageLook): once a page is enough. */
+    @Volatile
+    var givenBack = false
     var desktop = Browser.desktopDefault
     var error: String? = null
     var certError = false
@@ -156,6 +194,9 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
             (it.context as? MutableContextWrapper)?.baseContext = context
             return it
         }
+        // Said in the log (the emulator's smoke test fails on it): a page made before WebView's
+        // start held the main thread for that start (BrowserStart, #3532).
+        if (!BrowserStart.ready) Log.w(Browser.TAG, "a page made before WebView started: its start ran on the main thread")
         val w = PageView(MutableContextWrapper(context))
         if (private && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             try {
@@ -166,7 +207,11 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
             }
         }
         setUp(w)
+        w.software(Browser.softwareDrawing)
         web = w
+        clickNLoad = null
+        clickNLoad()
+        painted = url.isEmpty()
         val saved = state
         state = null
         if (saved != null && w.restoreState(saved) != null) {
@@ -175,6 +220,22 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
             w.loadUrl(url)
         }
         return w
+    }
+
+    /** The page's side of Click'n'Load, while it is on: null when it isn't. */
+    private var clickNLoad: ClickNLoad? = null
+
+    /** Click'n'Load as the setting says now: for the pages loaded from here on. */
+    fun clickNLoad() {
+        val w = web ?: return
+        val now = clickNLoad
+        if (Browser.clickNLoad == (now != null)) return
+        if (now != null) {
+            now.stop(w)
+            clickNLoad = null
+        } else {
+            clickNLoad = ClickNLoad.start(w) { path, body, origin -> screen?.clickNLoad(this, path, body, origin) }
+        }
     }
 
     /** The page let go, its history and place kept (a tab not seen for a while). */
@@ -194,6 +255,7 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
         w.stopLoading()
         w.destroy()
         web = null
+        painted = true
         thumb = null
     }
 
@@ -384,6 +446,11 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
                 loading = false
                 screen?.tabChanged(this)
             }
+            if (!painted) {
+                // A tab opened on a download: no page comes.
+                painted = true
+                screen?.tabChanged(this)
+            }
             screen?.download(this, address, ua, disposition, mime, length)
         }
         w.setOnLongClickListener {
@@ -475,6 +542,17 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
             tab.url = url
             tab.loading = true
             tab.screen?.tabChanged(tab)
+            tab.givenBack = false
+            tab.screen?.pageStarted(tab)
+        }
+
+        /** The new page is what WebView draws next (the one before, or nothing, until now). */
+        override fun onPageCommitVisible(view: WebView, url: String) {
+            if (!tab.painted) {
+                tab.painted = true
+                tab.screen?.tabChanged(tab)
+            }
+            tab.screen?.pageShown(tab)
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
@@ -483,6 +561,7 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
 
         override fun onPageFinished(view: WebView, url: String) {
             tab.loading = false
+            tab.painted = true
             val shown = view.url
             if (tab.redirectStopped && shown != null && shown != url) {
                 // The end of a navigation stopped on its way (stopAppRedirect): the page shown stays.
@@ -502,6 +581,8 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
             view.evaluateJavascript(PLAYER_JS, null)
             tab.logFigures()
             tab.screen?.tabChanged(tab)
+            // On a phone that never draws the page, it may never say it is visible.
+            tab.screen?.pageShown(tab)
         }
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {

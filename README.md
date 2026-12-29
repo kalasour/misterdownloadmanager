@@ -29,7 +29,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/platforms.svg" alt="Runs on Windows 10 and 11, macOS, Linux (Ubuntu, Debian, Fedora, Mint, Arch, openSUSE), Android (the APK now, Google Play later) and Windows 7 SP1" width="807">
+  <img src="docs/images/platforms.svg" alt="Runs on Windows 10 and 11, macOS, Linux (Ubuntu, Debian, Fedora, Mint, Arch, openSUSE), Android (on Google Play, or the APK) and Windows 7 SP1" width="807">
 </p>
 
 <p align="center">
@@ -42,7 +42,7 @@
 </p>
 
 <p align="center">
-  Windows 10 and 11 (x64, ARM64, 32-bit) · Linux (Ubuntu, Debian, Mint, Fedora, openSUSE, Arch and more; x86-64 and ARM64) · macOS (Apple Silicon and Intel) · Android (Google Play soon) · Windows 7 SP1<br>
+  Windows 10 and 11 (x64, ARM64, 32-bit) · Linux (Ubuntu, Debian, Mint, Fedora, openSUSE, Arch and more; x86-64 and ARM64) · macOS (Apple Silicon and Intel) · Android (on <a href="https://play.google.com/store/apps/details?id=com.misterdownloadmanager.android">Google Play</a>, or the APK) · Windows 7 SP1<br>
   87 languages · no ads, no trial, no sign-up
 </p>
 
@@ -69,7 +69,7 @@
 | --- | --- | --- | --- | --- |
 
 <p align="center">
-  <b>📱 MDM for Android: the APKs are on the download page, Google Play is coming</b><br>
+  <b>📱 MDM for Android is on <a href="https://play.google.com/store/apps/details?id=com.misterdownloadmanager.android">Google Play</a>, and the APK is on the <a href="https://github.com/anefzaoui/misterdownloadmanager/releases/latest">download page</a></b><br>
   <a href="#on-android"><img src="docs/images/android-play-shots.webp" width="920" alt="Mister Download Manager on Android: the download list, a video's quality picker, a torrent's files, resuming after a drop, queues and the scheduler, the built-in browser finding a video, and the same app on a computer"></a>
 </p>
 
@@ -130,7 +130,7 @@ processor, so a video's first download fetches no ffmpeg ([more](docs/video.md#y
 > Windows may say *"Windows protected your PC"* the first time, because this early version isn't
 > code-signed yet. Click **More info**, then **Run anyway**.
 >
-> Your antivirus flags it? See [My antivirus flags MDM](https://misterdownloadmanager.com/help/troubleshooting.html#antivirus): how to check that your copy is genuine, and report the false alarm.
+> Your antivirus flags it? See [When an antivirus flags MDM](https://misterdownloadmanager.com/safety.html#antivirus): how to check that your copy is genuine, and report the false alarm.
 
 Or with [WinGet](https://learn.microsoft.com/windows/package-manager/winget/), Windows' package
 manager: in a terminal, the first line installs MDM and the second updates it.
@@ -207,9 +207,10 @@ on in the background with their notifications, and links shared to it from other
 its own web browser, with tabs, private tabs and an ad and tracker blocker that is on to begin
 with (Brave's adblock-rust over EasyList and EasyPrivacy, a shield per site to turn it off),
 whose downloads and videos go straight to MDM ([docs/android-browser.md](docs/android-browser.md)).
-From version 0.6.0 the download page has its APKs, named `...-android-<processor>.apk`; the
-`-android-universal.apk` fits any phone or tablet (Android 8.0 or later). It's coming soon to Google
-Play too. [MDM on Android](docs/android.md) says what is in it; to build it yourself, see
+From version 0.6.0 the download page has its APK, `...-android-universal.apk`, one file for any
+phone or tablet (Android 8.0 or later). It's on
+[Google Play](https://play.google.com/store/apps/details?id=com.misterdownloadmanager.android) too (that
+version doesn't download from YouTube). [MDM on Android](docs/android.md) says what is in it; to build it yourself, see
 [android/README.md](android/README.md).
 
 ## In your language
@@ -352,7 +353,8 @@ right-to-left window.
 - **Mirrors**: give a download other addresses of the same file and parts come from all of them,
   each checked to be the same file ([how](docs/connections-and-speed.md#mirrors)).
 - **Site rules**: a User-Agent, headers, a number of connections, "connect the way a browser
-  does" and a proxy for every download from a site (`*.example.com`)
+  does", a proxy and a choice about unprotected (http) addresses for every download from a site
+  (`*.example.com`)
   ([how](docs/connections-and-speed.md#site-rules)).
 - **Leaves you some speed**: limit one download or all of them, and see what the limit does. Speeds
   can show in Kbit/s, Mbit/s and Gbit/s if you like ([how](docs/options-regional.md#speed-in-bits)).
@@ -362,26 +364,30 @@ right-to-left window.
 **Videos, galleries and torrents**
 
 - **Downloads videos** from web pages: pick the quality, the sound language, the subtitles (or
-  only the subtitles, in one click, from the window or the browser's button), a part of the
-  video, MP4 or MKV; playlists named from a template; a thumbnail as the cover
+  only the subtitles, or only the thumbnail, in one click, from the window or the browser's
+  button), or the subtitles of a whole playlist at once (of a list of addresses too, on the command line); a part of the video, MP4 or MKV; playlists named from a template (a video opened from a playlist asks: this
+  video or the whole playlist); a thumbnail as the cover
   ([how](docs/video.md)). Videos that need you signed in use your browser's cookies or a
   `cookies.txt`, which never leave your computer. **Image galleries** come with gallery-dl.
 - **Stops and keeps a live stream**, and **plays a video or song while it downloads**: right-click
   it → **Preview**, HLS and DASH streams too ([how](docs/download-list.md#opening-a-download)).
-- **Torrents and magnet links**: pick files by name, `*.srt` or a regular expression, or several
-  with Space; set priorities; rename files inside the torrent; encrypted connections, web seeds,
-  your own trackers, a watched folder, RSS ([how](docs/torrents.md)). Leave magnet links to another
-  torrent program if you like. Other peers are let in through Windows Firewall, with one question
-  on first use. They share only once you say yes, with limits for each torrent, and stop once
-  enough other seeds have them ([safety](docs/torrent-security.md)).
+- **Torrents and magnet links**, or only a torrent's info hash: pick files by name, `*.srt` or a regular expression, or several
+  with Space; names never downloaded (`*.lnk`, `*.exe`); set priorities; rename files inside the
+  torrent; encrypted connections, web seeds, your own trackers, a watched folder for `.torrent` files (MDM asks for each, or adds them without asking), RSS
+  ([how](docs/torrents.md)). Leave magnet links to another torrent program if you like. Other
+  peers are let in through Windows Firewall, with one question on first use. They share only
+  once you say yes, with limits for each torrent, and stop once enough other seeds have them
+  ([safety](docs/torrent-security.md)).
 - **Debrid accounts** (Real-Debrid, AllDebrid, Premiumize, TorBox, Mega-Debrid; experimental)
   download file-host links through your own account ([how](docs/debrid.md)).
 
 **Many links, the way you work**
 
 - **Catches downloads from Firefox, Chrome, Edge, Brave, Opera, Vivaldi and Helium**, and gives
-  them back when MDM isn't running. **Pause on** a site, and **all the images on a page**, are in
-  the extension ([how](docs/browser-integration.md)).
+  them back when MDM isn't running; **Options → General → Keys...** chooses the key to hold while
+  clicking a link to leave that download to the browser (**Alt** by default). **Pause on** a
+  site, and **all the images on a page**, are in the extension
+  ([how](docs/browser-integration.md)).
 - **Link grabber**: sorts links into packages, lists magnet links next to web links, takes an FTP
   folder or an "Index of" page, a Hugging Face model or a GitHub release, and adds them **to the
   queue you choose**. **Batch download** is a tab of the same window ([how](docs/link-grabber.md)).
@@ -390,11 +396,15 @@ right-to-left window.
 - **Categories** by file type, each with its own folder (or **one folder for every download**), and
   a category can take files from some sites only ([how](docs/options-save-to.md#category-sites)).
 - **A list laid out your way**: columns you choose (**Save To**, **Download duration**, **Average
-  speed**), a preview pane, drag finished files out, greyed-out downloads whose file is gone
-  ([how](docs/download-list.md)). Deleted files go to the **Recycle Bin** (the Trash on macOS and
-  Linux), or for good if you ask.
+  speed**, **No.** to number the downloads, or a torrent's **Seeds**), a preview pane, **Quick Look with
+  Space on a Mac**, drag finished files out, greyed-out downloads whose file is gone ([how](docs/download-list.md)). **The toolbar too**:
+  the buttons you use, in your order, large or small, with or without text
+  ([how](docs/getting-started.md#toolbar)). Deleted files go to the
+  **Recycle Bin** (the Trash on macOS and Linux), or for good if you ask.
 - **Mini mode**: a small window of the running downloads that stays on top
   ([how](docs/getting-started.md#mini-mode)).
+- **Several download windows** open over each other, a step apart, with every title bar in sight, or
+  side by side in a corner of the screen ([how](docs/options-downloads.md#progress-window)).
 - **Downloads overnight** with queues and a scheduler that can wake the computer, then shut it
   down or exit MDM if you like. Drag downloads onto a queue to move them
   ([how](docs/queues-and-scheduler.md)).
@@ -409,7 +419,12 @@ right-to-left window.
 **On every device**
 
 - **On your phone**: MDM for Android has its own interface, its own browser with an ad blocker, and
-  sends videos and downloads to MDM ([docs](docs/android-browser.md)). Control MDM on your computer
+  sends videos and downloads to MDM, and link sites' Click'n'Load buttons too if you turn that on
+  (after 0.6.1; not in the Google Play version) ([docs](docs/android-browser.md)). It takes the
+  downloads of phone browsers that hand them to another app, such as Kiwi and Firefox (after 0.6.1)
+  ([how](docs/android.md#downloads-from-your-browser)). The APK from GitHub updates itself in the
+  app (after 0.6.1), and nothing is installed before you confirm ([how](docs/android.md#update-it)).
+  Control MDM on your computer
   from a phone's browser, or **Send to** another MDM on your network
   ([how](docs/remote-control.md#send-downloads-to-a-phone-or-another-computer)).
 - **On a server**: run it without a window on a NAS (Docker, Unraid) ([how](docs/server.md)).
@@ -420,9 +435,11 @@ right-to-left window.
 - **Through your VPN only**, if you want: hold every download to one network adapter, with a kill
   switch, and choose an encrypted DNS.
 - **Stays out of your way**: pop-ups wait while a full-screen game, video or presentation is on;
-  a long list of 10,000 downloads still scrolls smoothly.
+  a long list of 10,000 downloads still scrolls smoothly; and it runs **without its tray icon** if
+  you'd rather ([how](docs/options-general.md#tray-icon)).
 - **Day and dark mode, and themes**: Classic, Native, High contrast, Metro, Adwaita, Breeze, Luna,
-  Aero, Aqua and Emerald, or your own in a text file ([how](docs/themes.md)). 87 languages, and a
+  Aero, Aqua and Emerald, or your own in a text file ([how](docs/themes.md)). 87 languages, laid out
+  right to left or left to right [as you choose](docs/languages.md#right-to-left-languages), and a
   portable version for USB sticks.
 - **A graphics driver that draws MDM wrongly, or no graphics card**: **View → Draw with →
   Software** ([how](docs/troubleshooting.md#the-window-freezes-or-draws-wrongly)).
@@ -565,13 +582,10 @@ pieces fit.
 MDM is young: the engine, the main window and the browser integration are solid on Windows and
 Linux, and some corners are still "good enough for now".
 
-- **Translations are machine-made, and you can fix them on
-  [Weblate](https://hosted.weblate.org/projects/mister-download-manager/).** Every language's texts
-  are there in your browser: machine translations show as Translated and checked ones as
-  Approved, so rewrite a poor one or approve a good one, and Weblate sends the changes here as a
-  pull request. Rows marked `#, machine` in [`i18n/`](i18n) wait for a native speaker;
-  a pull request on the catalog works too ([how](docs/languages.md)). Malay's menus, toolbar and
-  download-list columns have been reviewed by a native speaker.
+- **Translations are machine-made, and you can fix them.** Each language's texts are in one file,
+  `i18n/<code>.tsv`: rows marked `#, machine` in [`i18n/`](i18n) wait for a native speaker. Fix a
+  row and send a pull request, or open an issue with the better wording ([how](docs/languages.md)).
+  Malay's menus, toolbar and download-list columns have been reviewed by a native speaker.
 - Not yet: code signing. The macOS builds are untested; on Linux, screen readers (Orca) and
   Flatpak browsers aren't supported yet.
 

@@ -10,7 +10,7 @@ Open **View → Language...**, pick your language in the list (type in the **Sea
 2. Type in the **Search:** box to narrow the list, or scroll to your language. Each one shows its flag, its own name and its English name.
 3. Double-click it, or select it and click **OK**.
 
-The first line of the list follows your system's display language. MDM comes in 87 languages; in Arabic, Hebrew, Persian, Urdu and Uyghur the whole window runs from right to left.
+The first line of the list follows your system's display language. MDM comes in 87 languages; in Arabic, Hebrew, Persian, Urdu and Uyghur the whole window runs from right to left. To choose that yourself, open **View → Layout direction**: **Automatic** follows the language, **Left to right** and **Right to left** hold in every language ([more](languages.md#right-to-left-languages)).
 
 ![The language list with the Search box and OK ringed](images/help/howto-language.webp)
 *Search, pick your language, then OK.*

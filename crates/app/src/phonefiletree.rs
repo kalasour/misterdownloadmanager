@@ -137,6 +137,8 @@ struct Node {
     /// of its chosen files are Normal). A file left out has neither.
     high: u32,
     max: u32,
+    /// How many of its files the excluded file names leave out (a file: 0 or 1), chosen or not.
+    excluded: u32,
     open: bool,
 }
 
@@ -323,6 +325,7 @@ impl FileTree {
                 on_bytes: if on { bytes } else { 0 },
                 high: u32::from(on && level == FilePriority::High.level()),
                 max: u32::from(on && level >= FilePriority::Maximum.level()),
+                excluded: 0,
                 open: false,
             });
             stack.extend(n.kids.iter().rev().map(|&k| (k, id, depth + 1)));
@@ -523,6 +526,41 @@ impl FileTree {
         }
     }
 
+    /// The excluded file names (#2738) leave out these files, by their index in the torrent:
+    /// while they are unticked, their rows say Excluded ([`Self::left_out_by_name`]).
+    pub fn mark_excluded(&mut self, files: impl IntoIterator<Item = usize>) {
+        for n in &mut self.nodes {
+            n.excluded = 0;
+        }
+        for f in files {
+            if let Some(&m) = self.by_file.get(&f) {
+                self.nodes[m as usize].excluded = 1;
+            }
+        }
+        for m in (0..self.nodes.len()).rev() {
+            let (p, k) = (self.nodes[m].parent, self.nodes[m].excluded);
+            if p != TOP {
+                self.nodes[p as usize].excluded += k;
+            }
+        }
+    }
+
+    /// Whether node `m` is left out by its name: a file the excluded names leave out that isn't
+    /// ticked, or a folder with only such files in it.
+    pub fn left_out_by_name(&self, m: u32) -> bool {
+        let n = &self.nodes[m as usize];
+        n.files > 0 && n.excluded == n.files && n.on_files == 0
+    }
+
+    /// Node `m`'s priority as its row says it: Excluded for one left out by its name.
+    pub fn priority_text(&self, m: u32) -> &'static str {
+        if self.left_out_by_name(m) {
+            excluded_label()
+        } else {
+            priority_label(self.priority(m))
+        }
+    }
+
     /// The priority the picked rows `nodes` share (a folder counting as its files), None when
     /// they differ: what a menu over them marks.
     pub fn priority_of(&self, nodes: &[u32]) -> Option<FilePriority> {
@@ -711,7 +749,7 @@ impl FileTree {
             && let Some(k) = keep
         {
             self.set_subtree(k, true);
-            let name = crate::i18n::isolate(&self.nodes[k as usize].name);
+            let name = crate::i18n::file_name(&self.nodes[k as usize].name);
             self.note = Some(crate::i18n::fmt(
                 // i18n: the phone's torrent files: said when an action would leave no file chosen; a torrent already added downloads one file at least; {file} is the file kept
                 crate::i18n::t("One file stays chosen: {file}"),
@@ -1004,6 +1042,12 @@ pub fn priority_label(p: Option<FilePriority>) -> &'static str {
     }
 }
 
+/// Said in place of Skip for a file left out by its name.
+pub fn excluded_label() -> &'static str {
+    // i18n: a torrent file in place of its download priority: not downloaded, because its name is in the user's list of excluded file names (Add torrent → Excluded names)
+    crate::i18n::t("Excluded")
+}
+
 /// "312 files · 4.2 GB of 38 GB chosen".
 pub fn chosen_text(tree: &FileTree) -> String {
     let (files, bytes) = tree.chosen();
@@ -1233,7 +1277,7 @@ fn priority_sheet(ctx: &egui::Context, id: Id, tree: &mut FileTree) {
         tree.sheet = None;
         return;
     };
-    let title = crate::i18n::isolate(&tree.nodes[m as usize].name);
+    let title = crate::i18n::file_name(&tree.nodes[m as usize].name);
     let now = tree.priority(m);
     let mut picked = None;
     let mut rename = false;
@@ -1354,22 +1398,25 @@ fn row(
     };
     let check_hit = kit::from_start(kit::start_x(r, indent), r.min.y, dp::TOUCH, r.height());
     let check_c = check_hit.center();
-    let name = crate::i18n::isolate(&n.name);
+    let name = crate::i18n::file_name(&n.name);
     let sub = match n.file {
         Some(i) => summary(i, state == Tri::All),
         None => folder_text(tree, m),
     };
     // Its priority after the rest when it isn't the usual one (#2738): High, Maximum, or a
-    // folder's Mixed.
+    // folder's Mixed; and Excluded when its name leaves it out.
     let sub = match tree.priority(m) {
         p @ (Some(FilePriority::High | FilePriority::Maximum) | None) => {
             format!("{sub} · {}", priority_label(p))
+        }
+        Some(FilePriority::Skip) if tree.left_out_by_name(m) => {
+            format!("{sub} · {}", excluded_label())
         }
         Some(_) => sub,
     };
     let mut tap = RowTap::None;
     if is_dir {
-        let rest = if crate::i18n::rtl() {
+        let rest = if crate::direction::mirrored() {
             Rect::from_min_max(r.min, pos2(check_hit.min.x, r.max.y))
         } else {
             Rect::from_min_max(pos2(check_hit.max.x, r.min.y), r.max)
@@ -1450,10 +1497,7 @@ fn row(
         let label = crate::i18n::fmt(
             // i18n: the phone's torrent files: what a screen reader says for the button that sets a file's (or folder's) download priority; {file} is the file's or folder's name, {priority} its priority now
             crate::i18n::t("Priority of {file}: {priority}"),
-            &[
-                ("file", name.as_str()),
-                ("priority", priority_label(tree.priority(m))),
-            ],
+            &[("file", name.as_str()), ("priority", tree.priority_text(m))],
         );
         let more = kit::icon_button(
             ui,
@@ -1608,6 +1652,43 @@ mod tests {
         assert_eq!(tree.total(), (6, 21));
         let n = tree.node(album2);
         assert_eq!((n.files, n.bytes), (3, 12));
+    }
+
+    /// Files the excluded names leave out say so while they are unticked; a folder does when it
+    /// holds nothing else. Ticked by hand, they are files like the others.
+    #[test]
+    fn files_left_out_by_name_say_so_until_ticked() {
+        let mut files = vec![
+            entry(0, "Show/a.mkv", 5),
+            entry(1, "Show/a.lnk", 1),
+            entry(2, "Show/Sample/s.mkv", 2),
+            entry(3, "Show/b.txt", 1),
+        ];
+        for f in &mut files[1..] {
+            f.chosen = false;
+        }
+        let mut tree = FileTree::new(files, false);
+        tree.mark_excluded([1, 2, 9]);
+        let of = |tree: &FileTree, i: usize| tree.priority_text(tree.by_file[&i]);
+        assert_eq!(of(&tree, 0), "Normal");
+        assert_eq!(of(&tree, 1), "Excluded");
+        // Unticked by hand, not by its name.
+        assert_eq!(of(&tree, 3), "Skip");
+        let sample = tree.nodes[tree.by_file[&2] as usize].parent;
+        assert_eq!(tree.priority_text(sample), "Excluded");
+        let show = tree.nodes[sample as usize].parent;
+        assert_eq!(tree.priority_text(show), "Mixed");
+        // Ticked by hand: downloaded; unticked again, its name says why again.
+        let lnk = tree.by_file[&1];
+        tree.toggle(lnk);
+        assert!(tree.is_chosen(1));
+        assert_eq!(of(&tree, 1), "Normal");
+        tree.toggle(lnk);
+        assert_eq!(of(&tree, 1), "Excluded");
+        // The list changed: marked anew.
+        tree.mark_excluded([]);
+        assert_eq!(of(&tree, 1), "Skip");
+        assert_eq!(tree.priority_text(sample), "Skip");
     }
 
     #[test]
@@ -2009,7 +2090,7 @@ mod tests {
         let named = |name: &str, p: &str| {
             crate::i18n::fmt(
                 "Priority of {file}: {priority}",
-                &[("file", &crate::i18n::isolate(name)), ("priority", p)],
+                &[("file", &crate::i18n::file_name(name)), ("priority", p)],
             )
         };
         assert_eq!(

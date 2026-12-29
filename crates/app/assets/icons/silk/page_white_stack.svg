@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+<defs><linearGradient id="p0" gradientUnits="userSpaceOnUse" x1="0.5" y1="0.5" x2="8.5" y2="11.5"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#ededed"/></linearGradient>
+<linearGradient id="p1" gradientUnits="userSpaceOnUse" x1="3.5" y1="2.5" x2="11.5" y2="13.5"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#ededed"/></linearGradient>
+<linearGradient id="p2" gradientUnits="userSpaceOnUse" x1="6.5" y1="4.5" x2="15.5" y2="15.5"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#ededed"/></linearGradient></defs>
+<path d="M0.5 0.5H5.5L8.5 3.5V11.5H0.5Z" fill="url(#p0)" stroke="#bcbcbc" stroke-linejoin="round"/>
+<path d="M5.5 0.5V3.5H8.5Z" fill="#fafafa" stroke="#bcbcbc" stroke-linejoin="round"/>
+<path d="M3.5 2.5H8.5L11.5 5.5V13.5H3.5Z" fill="url(#p1)" stroke="#bcbcbc" stroke-linejoin="round"/>
+<path d="M8.5 2.5V5.5H11.5Z" fill="#fafafa" stroke="#bcbcbc" stroke-linejoin="round"/>
+<path d="M6.5 4.5H12.5L15.5 7.5V15.5H6.5Z" fill="url(#p2)" stroke="#bcbcbc" stroke-linejoin="round"/>
+<path d="M12.5 4.5V7.5H15.5Z" fill="#fafafa" stroke="#bcbcbc" stroke-linejoin="round"/>
+</svg>

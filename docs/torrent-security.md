@@ -32,6 +32,8 @@ A `.torrent` file fetched from a web address goes through the same checks as one
 
 Trackers, the DHT and other peers tell MDM where a torrent's peers are. MDM follows the same rule for them as for trackers: it only connects to a peer on the internet. An address on your own computer or your local network is left alone, whoever names it, so a list of peers can't point MDM at your router or another device at home.
 
+The **Peers** tab shows the country each peer's address is in. It comes from a table that is part of MDM ([IP to Country Lite by DB-IP](https://db-ip.com), CC BY 4.0), read on your computer: no peer's address is sent anywhere to look it up. A VPN or a proxy a peer uses shows its own country.
+
 Peers on your local network are still found: with **Find peers on the local network** on, each one announces itself there, and MDM connects to those.
 
 A peer you add yourself (a torrent's **Peers** tab → **Add peers...**) is connected to wherever it is: you typed it. The peers a magnet link names (`x.pe`) follow the rule above. A peer you ban (**Ban this peer**) is never connected to again; it is listed in **Torrent settings** → **Banned peers...** ([how](torrents.md#adding-and-banning-peers)).

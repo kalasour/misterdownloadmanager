@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 # The fuzz targets are a workspace of their own (nightly, libFuzzer): see fuzz/Cargo.toml.
-exclude = ["fuzz"]
+exclude = ["fuzz", "third_party"]
 
 [workspace.package]
 version = "0.6.1"
@@ -50,7 +50,7 @@ skrifa = { version = "0.44.0", default-features = false, features = ["std"] }
 # A font from the system for a script MDM's own font lists don't name (theme.rs, #1125): the
 # system's own choice (DirectWrite, CoreText) through fontique, in the same egui fork; the font
 # files are mapped, not read into memory.
-egui_system_font_provider = { git = "https://github.com/anefzaoui/egui.git", rev = "719d7c0cdcc5f48b8526aa2302d19bd5cb186f53" }
+egui_system_font_provider = { git = "https://github.com/anefzaoui/egui.git", rev = "655ec1514968daea0c53d622d451889841952bd8" }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 dirs = "7.0.0"
 # Gzipped IP blocklists, read to convert them for librqbit (crates/torrent blocklist.rs).
@@ -72,10 +72,13 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_Ioctl",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_Pipes",
     "Win32_System_Power",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
@@ -314,9 +317,16 @@ overflow-checks = false
 # window is on another workspace; a requested UI pass is no longer dropped by the logic-only pass;
 # and (on top: branch mdm/parent-pass-and-atlas-2 holds both) the font atlas by reference from
 # `Context::fonts` (`FontsView::texture_atlas`), so a title bar's text composed on the processor
-# reads its few texels without copying the atlas (crate::pixels).
+# reads its few texels without copying the atlas (crate::pixels); and (branch mdm/raster-subpixel,
+# on top) a glyph rasterizer can draw glyphs between two pixels
+# (`GlyphRasterizer::with_subpixel_positioning`: Windows' smooth text, #2729).
 # craft-libs can take the same commits to share one egui again.
 [patch.crates-io]
+# minidumper 0.11.0 (the crash monitor's server) as published, with two changes (third_party/
+# minidumper, its Cargo.toml says which): it waits for the app's messages instead of waking every
+# 10 ms to look, about a hundred times a second for as long as MDM runs (#3542), and it keeps the
+# app's connection after a dump MDM lived through (#3407).
+minidumper = { path = "third_party/minidumper" }
 # Windows 7's build (docs/windows-7.md): windows-link, through which windows-rs (windows-core,
 # windows-result...) names each function's DLL, with one change that acts on Rust's win7 targets
 # only: what it links from Windows 8's combase.dll comes from ole32.dll, which Windows 7 has.
@@ -360,32 +370,34 @@ windows-link-0101 = { git = "https://github.com/anefzaoui/windows-link.git", rev
 # And, on top (branch mdm/mse-spec-prime), MSE's Diffie-Hellman with the specification's own
 # 768-bit prime instead of RFC 2409's, which libtorrent-based clients (qBittorrent, Deluge) never
 # answered (#3131).
+# And, on top (branch mdm/magnet-details-log), a magnet lookup's trackers, transports and reasons
+# counted for MDM's log, and its announces no longer saying that nothing is left (#1769).
 # Every crate of that repository from the same commit.
-librqbit = { git = "https://github.com/anefzaoui/rqbit.git", rev = "088b5c987a2ded11c0141cbe806e570d11e90c4f" }
-librqbit-bencode = { git = "https://github.com/anefzaoui/rqbit.git", rev = "088b5c987a2ded11c0141cbe806e570d11e90c4f" }
-librqbit-buffers = { git = "https://github.com/anefzaoui/rqbit.git", rev = "088b5c987a2ded11c0141cbe806e570d11e90c4f" }
-librqbit-clone-to-owned = { git = "https://github.com/anefzaoui/rqbit.git", rev = "088b5c987a2ded11c0141cbe806e570d11e90c4f" }
-librqbit-core = { git = "https://github.com/anefzaoui/rqbit.git", rev = "088b5c987a2ded11c0141cbe806e570d11e90c4f" }
-librqbit-dht = { git = "https://github.com/anefzaoui/rqbit.git", rev = "088b5c987a2ded11c0141cbe806e570d11e90c4f" }
-librqbit-lsd = { git = "https://github.com/anefzaoui/rqbit.git", rev = "088b5c987a2ded11c0141cbe806e570d11e90c4f" }
-librqbit-peer-protocol = { git = "https://github.com/anefzaoui/rqbit.git", rev = "088b5c987a2ded11c0141cbe806e570d11e90c4f" }
-librqbit-sha1-wrapper = { git = "https://github.com/anefzaoui/rqbit.git", rev = "088b5c987a2ded11c0141cbe806e570d11e90c4f" }
-librqbit-tracker-comms = { git = "https://github.com/anefzaoui/rqbit.git", rev = "088b5c987a2ded11c0141cbe806e570d11e90c4f" }
-librqbit-upnp = { git = "https://github.com/anefzaoui/rqbit.git", rev = "088b5c987a2ded11c0141cbe806e570d11e90c4f" }
+librqbit = { git = "https://github.com/anefzaoui/rqbit.git", rev = "8b3065ba84a4b19f9e2d626a4e3f3795df5547a0" }
+librqbit-bencode = { git = "https://github.com/anefzaoui/rqbit.git", rev = "8b3065ba84a4b19f9e2d626a4e3f3795df5547a0" }
+librqbit-buffers = { git = "https://github.com/anefzaoui/rqbit.git", rev = "8b3065ba84a4b19f9e2d626a4e3f3795df5547a0" }
+librqbit-clone-to-owned = { git = "https://github.com/anefzaoui/rqbit.git", rev = "8b3065ba84a4b19f9e2d626a4e3f3795df5547a0" }
+librqbit-core = { git = "https://github.com/anefzaoui/rqbit.git", rev = "8b3065ba84a4b19f9e2d626a4e3f3795df5547a0" }
+librqbit-dht = { git = "https://github.com/anefzaoui/rqbit.git", rev = "8b3065ba84a4b19f9e2d626a4e3f3795df5547a0" }
+librqbit-lsd = { git = "https://github.com/anefzaoui/rqbit.git", rev = "8b3065ba84a4b19f9e2d626a4e3f3795df5547a0" }
+librqbit-peer-protocol = { git = "https://github.com/anefzaoui/rqbit.git", rev = "8b3065ba84a4b19f9e2d626a4e3f3795df5547a0" }
+librqbit-sha1-wrapper = { git = "https://github.com/anefzaoui/rqbit.git", rev = "8b3065ba84a4b19f9e2d626a4e3f3795df5547a0" }
+librqbit-tracker-comms = { git = "https://github.com/anefzaoui/rqbit.git", rev = "8b3065ba84a4b19f9e2d626a4e3f3795df5547a0" }
+librqbit-upnp = { git = "https://github.com/anefzaoui/rqbit.git", rev = "8b3065ba84a4b19f9e2d626a4e3f3795df5547a0" }
 # librqbit's uTP (#1384) as merged upstream after 0.7.0, until a release has it
 # (ikatson/librqbit-utp#3, #4): on Windows, one packet sent to a closed port (or one oversized
 # datagram) no longer stops uTP for the whole session, and ringbuf 0.5.
 librqbit-utp = { git = "https://github.com/ikatson/librqbit-utp.git", rev = "06e1c53c8df6edb2830d6aab64a6d4bed8479908" }
-ecolor = { git = "https://github.com/anefzaoui/egui.git", rev = "719d7c0cdcc5f48b8526aa2302d19bd5cb186f53" }
-emath = { git = "https://github.com/anefzaoui/egui.git", rev = "719d7c0cdcc5f48b8526aa2302d19bd5cb186f53" }
-epaint = { git = "https://github.com/anefzaoui/egui.git", rev = "719d7c0cdcc5f48b8526aa2302d19bd5cb186f53" }
-epaint_default_fonts = { git = "https://github.com/anefzaoui/egui.git", rev = "719d7c0cdcc5f48b8526aa2302d19bd5cb186f53" }
-egui = { git = "https://github.com/anefzaoui/egui.git", rev = "719d7c0cdcc5f48b8526aa2302d19bd5cb186f53" }
-egui-winit = { git = "https://github.com/anefzaoui/egui.git", rev = "719d7c0cdcc5f48b8526aa2302d19bd5cb186f53" }
-egui_glow = { git = "https://github.com/anefzaoui/egui.git", rev = "719d7c0cdcc5f48b8526aa2302d19bd5cb186f53" }
-egui-wgpu = { git = "https://github.com/anefzaoui/egui.git", rev = "719d7c0cdcc5f48b8526aa2302d19bd5cb186f53" }
-egui_extras = { git = "https://github.com/anefzaoui/egui.git", rev = "719d7c0cdcc5f48b8526aa2302d19bd5cb186f53" }
-eframe = { git = "https://github.com/anefzaoui/egui.git", rev = "719d7c0cdcc5f48b8526aa2302d19bd5cb186f53" }
+ecolor = { git = "https://github.com/anefzaoui/egui.git", rev = "655ec1514968daea0c53d622d451889841952bd8" }
+emath = { git = "https://github.com/anefzaoui/egui.git", rev = "655ec1514968daea0c53d622d451889841952bd8" }
+epaint = { git = "https://github.com/anefzaoui/egui.git", rev = "655ec1514968daea0c53d622d451889841952bd8" }
+epaint_default_fonts = { git = "https://github.com/anefzaoui/egui.git", rev = "655ec1514968daea0c53d622d451889841952bd8" }
+egui = { git = "https://github.com/anefzaoui/egui.git", rev = "655ec1514968daea0c53d622d451889841952bd8" }
+egui-winit = { git = "https://github.com/anefzaoui/egui.git", rev = "655ec1514968daea0c53d622d451889841952bd8" }
+egui_glow = { git = "https://github.com/anefzaoui/egui.git", rev = "655ec1514968daea0c53d622d451889841952bd8" }
+egui-wgpu = { git = "https://github.com/anefzaoui/egui.git", rev = "655ec1514968daea0c53d622d451889841952bd8" }
+egui_extras = { git = "https://github.com/anefzaoui/egui.git", rev = "655ec1514968daea0c53d622d451889841952bd8" }
+eframe = { git = "https://github.com/anefzaoui/egui.git", rev = "655ec1514968daea0c53d622d451889841952bd8" }
 # AccessKit's Android adapter 0.9.1 (the accesskit_android-v0.9.1 release commit) with one change,
 # from the owner's fork (branch mdm-android8-classloader): the class it adds to the app's views
 # for screen readers is loaded with the system class loader as its parent instead of none, which
@@ -393,15 +405,28 @@ eframe = { git = "https://github.com/anefzaoui/egui.git", rev = "719d7c0cdcc5f48
 # started there (#2736, discussion #3281; AccessKit/accesskit#880). The adapter's own crates come
 # from the same commit (accesskit 0.25.2, accesskit_consumer 0.39.2, unchanged), so there is one
 # copy of each. Back to crates.io once a release loads it so.
-accesskit = { git = "https://github.com/anefzaoui/accesskit.git", rev = "5845050dc32367d57f2dc26e8c48e82323bfc818" }
-accesskit_consumer = { git = "https://github.com/anefzaoui/accesskit.git", rev = "5845050dc32367d57f2dc26e8c48e82323bfc818" }
-accesskit_android = { git = "https://github.com/anefzaoui/accesskit.git", rev = "5845050dc32367d57f2dc26e8c48e82323bfc818" }
-# winit: storytold's craft fork at a517b38 with one change, from the owner's fork (branch
-# fix/windows-taskbar-created-reentrancy, proposed to storytold/winit's craft/0.30.13): on
-# Windows, `TaskbarCreated` no longer holds the window-state lock across Explorer's COM call,
-# where a second `TaskbarCreated` re-entered and hung the window thread for good (#2728). Back to
-# storytold's commit once craft/0.30.13 has it.
-winit = { git = "https://github.com/anefzaoui/winit.git", rev = "1743232236b0f92a95b87f016f59385e64690e71" }
+# AccessKit's Windows adapter 0.35.2 from the same commit (branch mdm-windows-refused-events), with
+# one change: what Windows refuses is no longer a panic. A change UI Automation refuses is left
+# out and logged once, where it closed MDM on a Windows 7 with its first UI Automation while an
+# accessibility tool listened (#3656; AccessKit/accesskit#912), and a tool that asks where a
+# control is just as its window closes gets an error. Back to crates.io once a release does both.
+accesskit = { git = "https://github.com/anefzaoui/accesskit.git", rev = "720b909ce7082f12d83edd4841c18aef3c0790ef" }
+accesskit_consumer = { git = "https://github.com/anefzaoui/accesskit.git", rev = "720b909ce7082f12d83edd4841c18aef3c0790ef" }
+accesskit_windows = { git = "https://github.com/anefzaoui/accesskit.git", rev = "720b909ce7082f12d83edd4841c18aef3c0790ef" }
+accesskit_android = { git = "https://github.com/anefzaoui/accesskit.git", rev = "720b909ce7082f12d83edd4841c18aef3c0790ef" }
+# winit: storytold's craft fork at a517b38 with six changes, from the owner's fork (branch
+# mdm/windows-taskbar-pointer). On Windows, `TaskbarCreated` no longer holds the window-state lock
+# across Explorer's COM call, where a second `TaskbarCreated` re-entered and hung the window thread
+# for good (#2728; proposed to storytold/winit's craft/0.30.13), and the taskbar
+# is told about a window's button by a thread of its own: a new window waited for as long as
+# Explorer didn't answer (#2728). A pointer that comes back to the very point it left the window from
+# is told as moved again: a click there was dropped (#2728). On Wayland, `set_visible(false)`
+# takes the window off the screen (unmaps it) and `set_visible(true)` maps it again, where both did
+# nothing (#3615). On X11, `scale_factor()` follows a scale that changes while the window stays put
+# (rust-windowing/winit pull request 4852), and a late `Xft.dpi` in the X resources is noticed:
+# GNOME sets the scale only once the first X11 program starts XWayland (#3676). Back to storytold's
+# commit once craft/0.30.13 has them all.
+winit = { git = "https://github.com/anefzaoui/winit.git", rev = "fb07bfc82ec99593dbde89541297d293dbd1a87f" }
 # wgpu-hal 30.0.1 (the v30.0.1 release commit) with one change: a window's Direct3D 12 swap chain
 # is made with DXGI_SCALING_NONE instead of STRETCH, so while a dialog resizes, Windows shows the
 # last frame unscaled until one of the new size comes, instead of stretching it (#471, by

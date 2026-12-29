@@ -25,11 +25,11 @@ On one test machine (Windows 11, MDM 0.5.2, IDM 6.42, release builds), memory in
 
 ### Is it safe? Does it contain adware or spyware? {#is-it-safe}
 
-MDM contains no adware, spyware, bundled offers or tracking. Its whole source code is public, so anyone can check what it does, and every release is built from that code by GitHub's servers, where the build can be inspected. The helper programs it can fetch for videos are verified before they run: yt-dlp against its developers' signing key, ffmpeg against its published checksums. Download MDM only from [this site](/download.html) or the project's GitHub releases.
+Yes, it is safe when it comes from [this site](/download.html) or the project's [GitHub Releases]({{REPO}}/releases). MDM contains no adware, spyware, bundled offers or tracking. Its whole source code is public, so anyone can check what it does, and every release is built from that code by GitHub's servers, where the build can be inspected. The helper programs it can fetch for videos are verified before they run: yt-dlp against its developers' signing key, ffmpeg against its published checksums. How to check that your copy is ours, and what to do when an antivirus, Windows or macOS warns: [Is Mister Download Manager safe?](/safety.html)
 
 ### My antivirus flags MDM. Is it a virus? {#antivirus}
 
-No, if it came from [this site](/download.html) or [GitHub Releases]({{REPO}}/releases). Some antivirus programs judge a program they don't know by an educated guess, not by a known virus: detection names such as `Malware.AI`, `Gen:`, `ML` or `Heur` mean such a guess. What they flag most is a new download few people have run yet, without a publisher's signature; MDM's installer isn't code-signed yet. To be sure your copy is ours, compare its SHA-256 checksum with the release's `SHA256SUMS.txt`. MDM is open source and every release is built in public, by GitHub Actions, so anyone can read and rebuild it. Then report the file to your antivirus as a false positive, and [tell us on GitHub]({{REPO}}/issues) so we can report it too. The commands and the antivirus makers' report pages: [My antivirus flags MDM](/help/troubleshooting.html#antivirus).
+No, if it came from [this site](/download.html) or [GitHub Releases]({{REPO}}/releases). Some antivirus programs judge a program they don't know by an educated guess, not by a known virus: detection names such as `Malware.AI`, `Gen:`, `ML`, `HEUR:` or Kaspersky's `UDS:` mean such a guess. What they flag most is a new download few people have run yet, without a publisher's signature; MDM's installer isn't code-signed yet. Compare your file's SHA-256 checksum with the release's `SHA256SUMS.txt` to be sure it is ours, then report the false alarm to your antivirus and [tell us on GitHub]({{REPO}}/issues) so we can report it too. The commands and the antivirus makers' report pages: [When an antivirus flags MDM](/safety.html#antivirus).
 
 ### Does MDM collect my data? {#privacy}
 
@@ -43,7 +43,7 @@ MDM is made by Ahmed Nefzaoui, an independent developer, and is open to contribu
 
 ### Which systems does it run on? {#systems}
 
-Windows 10 and 11 is the main platform, on 64-bit PCs (x64); from version 0.6.0, on Windows on ARM PCs and 32-bit Windows 10 too, each with files of its own. Linux is supported too, with an AppImage, a .deb, an .rpm and a .tar.gz in every release: since version 0.5.0 it isn't experimental any more, and it is checked on GNOME, KDE Plasma, Xfce and Cinnamon, in Wayland sessions too, and its packages in clean Ubuntu, Debian and Fedora systems. Still to come there: the Flatpak Firefox isn't checked yet, and screen readers (Orca) don't read MDM's windows yet. macOS builds (.dmg) come with every release too. For phones, an Android app comes with version 0.6.0: see "Is there an Android app?" below. See [Windows, Mac and Linux](/features/systems.html) and [Download](/download.html).
+Windows 10 and 11 is the main platform, on 64-bit PCs (x64); from version 0.6.0, on Windows on ARM PCs and 32-bit Windows 10 too, each with files of its own. Linux is supported too, with an AppImage, a .deb, an .rpm and a .tar.gz in every release: since version 0.5.0 it isn't experimental any more, and it is checked on GNOME, KDE Plasma, Xfce and Cinnamon, in Wayland sessions too, and its packages in clean Ubuntu, Debian and Fedora systems. Still to come there: the Flatpak Firefox isn't checked yet, and screen readers (Orca) don't read MDM's windows yet. macOS builds (.dmg) come with every release too. For phones, there is an Android app: see "Is there an Android app?" below. See [Windows, Mac and Linux](/features/systems.html), [Download](/download.html) and, on Linux, [which file for your distribution](/help/linux.html).
 
 ### Does it run on Windows 7 or 8? {#windows-7}
 
@@ -69,11 +69,11 @@ Firefox (from [addons.mozilla.org](https://addons.mozilla.org/firefox/addon/mist
 
 ### How do I install the browser extension? {#install-extension}
 
-Install MDM with the setup and keep **Set up browser integration** ticked. In Firefox, then open [the add-on's page on addons.mozilla.org](https://addons.mozilla.org/firefox/addon/mister-download-manager/) and click **Add to Firefox**. In Chrome, Edge, Brave, Opera and Vivaldi, open [its page in the Chrome Web Store](https://chromewebstore.google.com/detail/mister-download-manager/ejoleppdfgjdndddcjoehopknmlglojp) and click **Add to Chrome** (Edge shows **Get**, and first asks to allow extensions from other stores). Can't use a store? Open the browser's extensions page, turn on Developer mode, choose **Load unpacked** and pick the `extension\chromium` folder in MDM's folder. The [tutorial](/help/guide-catch-browser-downloads.html) walks through it.
+Install MDM with the setup and keep **Set up browser integration** ticked. In Firefox, then open [the add-on's page on addons.mozilla.org](https://addons.mozilla.org/firefox/addon/mister-download-manager/) and click **Add to Firefox**. In Chrome, Edge, Brave, Opera and Vivaldi, open [its page in the Chrome Web Store](https://chromewebstore.google.com/detail/mister-download-manager/ejoleppdfgjdndddcjoehopknmlglojp) and click **Add to Chrome** (Edge shows **Get**, and first asks to allow extensions from other stores). Can't use a store? Open the browser's extensions page, turn on Developer mode, choose **Load unpacked** and pick the `extension\chromium` folder in MDM's folder. The [tutorial](/help/guide-catch-browser-downloads.html) walks through it. Afterwards, check that the extension may read every site, and allow it in private windows if you use them: [Let the extension work on every site and in private windows](/help/guide-browser-extension-permissions.html).
 
 ### Why doesn't MDM take over my download? {#not-catching}
 
-Check four things: the extension is installed and turned on; **Options → General → Use advanced browser integration** is on and your browser is ticked; the file's type is in **Options → File types**; and the site isn't in the list of sites MDM leaves alone. Right-click a link and choose **Download with Mister Download Manager** to send any file whatever its type. More in [Troubleshooting](/help/troubleshooting.html).
+Check these: the extension is installed and turned on; **Options → General → Use advanced browser integration** is on and your browser is ticked; the file's type is in **Options → File types**; and the site isn't in the list of sites MDM leaves alone. The browser must also let the extension read the site (Firefox: **Access your data for all websites** in `about:addons`; Chrome, Edge, Brave: **Site access → On all sites**) and, in a private window, run there: see [Let the extension work on every site and in private windows](/help/guide-browser-extension-permissions.html). Right-click a link and choose **Download with Mister Download Manager** to send any file whatever its type. More in [Troubleshooting](/help/troubleshooting.html).
 
 ### Can I download without the browser extension? {#without-extension}
 
@@ -125,7 +125,7 @@ From version 0.6.0, yes. Paste a folder's address, a shared Google Drive folder,
 
 ### How do I download a video from YouTube or another site? {#download-video}
 
-Point at the video in your browser and click the **Download video** button that appears over it, or paste the page's address into **Tasks → Download video from a page**. MDM lists every quality the site offers, with sizes; pick one and it downloads like any file. From version 0.6.0 the list also says each quality's file type, picture code and HDR, you can choose the sound language, and you can download just a part of a video. It uses yt-dlp, which supports thousands of sites. Download only videos you have the right to. See [Download a video from a page](/help/guide-video-from-page.html).
+Point at the video in your browser and click the **Download video** button that appears over it, or paste the page's address into **Tasks → Download video from a page**. MDM lists every quality the site offers, with sizes; pick one and it downloads like any file. From version 0.6.0 the list also says each quality's file type, picture code and HDR, you can choose the sound language, and you can download just a part of a video. It uses yt-dlp, which supports thousands of sites. Download only videos you have the right to. See [Download a video from a page](/help/guide-video-from-page.html), and [which sites work, and why a video fails or lists a lower quality](/help/guide-video-sites.html); for [Facebook](/help/guide-video-facebook.html) and [Instagram](/help/guide-video-instagram.html), their own guides.
 
 ### Why does installing yt-dlp or another helper time out? {#helper-install-timeout}
 
@@ -135,6 +135,18 @@ MDM downloads yt-dlp, ffmpeg and gallery-dl from their official releases on GitH
 - Or download the program in your browser (yt-dlp's is on [its release page](https://github.com/yt-dlp/yt-dlp/releases/latest)), then in **Download video from a page** click **Helpers...**, then **Use another program...** in its row, and choose the file. MDM uses it from then on; keep it up to date yourself.
 
 See [Proxy / Socks](/help/options.html#proxy--socks) and [Use your own copies](/help/video.html#use-your-own-copies).
+
+### Why does MDM want Node.js or Deno for YouTube? {#javascript-runtime}
+
+YouTube hides most of a video's qualities behind small puzzles that yt-dlp solves with a JavaScript runtime: Node.js, Deno, QuickJS or Bun. Without one, the list of qualities is short or the look-up fails, and MDM says *YouTube needs a JavaScript runtime to list its video qualities*. Click **Install Node.js** beside that message, or in **Download video from a page → Helpers...**: MDM downloads Node.js's official build, checks it, and keeps it up to date. A runtime already on your computer (Deno, Node.js 22 or newer, QuickJS or Bun) is used first, and nothing is downloaded. Other sites don't need one. See [A JavaScript runtime for YouTube](/help/video.html#javascript-runtime).
+
+### Can MDM use my own yt-dlp settings? {#ytdlp-config}
+
+Yes. Tick **Options → Sites Logins → Use my yt-dlp config file** (off by default), and yt-dlp also reads its own config file (`%APPDATA%\yt-dlp\config.txt` on Windows, `~/.config/yt-dlp/config` on Linux and macOS) for the videos MDM downloads, so your subtitle, thumbnail, metadata or SponsorBlock choices apply there too. MDM's own choices still win for the folder, the file name, the quality and the proxy. See [Use my own yt-dlp settings](/help/options-sites-logins.html#ytdlp-config).
+
+### Can MDM record a live stream? {#live-stream}
+
+Yes. Download a live stream's page like any video: while it records, the progress window says **Recording...**, and the pause button reads **Stop and save**. Click it (or **Stop** in the list) and MDM ends the recording and saves it as an MP4; a stream that ends by itself is saved the same way. Closing MDM while it records stops it without saving. See [Recording a live stream](/help/video.html#recording-a-live-stream) and [Live streams and parts of videos](/features/live-and-parts.html).
 
 ### Can it download a video's subtitles? {#subtitles}
 
@@ -147,6 +159,10 @@ No. MDM doesn't break copy protection (DRM), by design. Videos that are protecte
 ### Does it download torrents? {#torrents}
 
 Yes, built in: open a `.torrent` file or paste a magnet link, tick the files you want in the folder tree, and the torrent downloads in the same list as everything else, with its peers, trackers and pieces one tab away. From version 0.6.0 you can also watch a film while it is still downloading (see "Can I watch a video while it is still downloading?" below). See [Torrents](/help/torrents.html).
+
+### Can a torrent's files go straight into my folder, without a folder of its own? {#torrent-folder}
+
+Yes. In **Add torrent**, untick **Create a folder for this torrent**: the files go directly into **Save to**, keeping the torrent's own folders inside it, and **Files go to** shows where. MDM remembers your choice for the next torrent of several files. It is ticked by default, and torrents added by RSS rules, the command line or the remote control always get a folder of their own. See [Add a torrent](/help/torrents.html#add-a-torrent).
 
 ### Does it keep uploading after a torrent finishes? {#seeding}
 
@@ -166,7 +182,7 @@ From version 0.6.0, yes. Right-click a download, choose **Send to** and pick a p
 
 ### Does it run on an ARM computer or 32-bit Windows? {#arm}
 
-Files for Windows on ARM, 32-bit Windows 10 and Linux on ARM come with version 0.6.0. They are new files, not yet proven on every kind of computer, so please [tell us how they go](https://github.com/anefzaoui/misterdownloadmanager/issues/new/choose). See [Windows, Mac and Linux](/features/systems.html).
+Yes. From version 0.6.0, every release has files for Windows on ARM, 32-bit Windows 10 and Linux on ARM. They are newer files, not yet proven on every kind of computer, so please [tell us how they go](https://github.com/anefzaoui/misterdownloadmanager/issues/new/choose). See [Windows, Mac and Linux](/features/systems.html).
 
 ### Is MDM available in my language? {#languages}
 

@@ -32,6 +32,8 @@ pub struct Found {
     /// The yt-dlp, ffmpeg and gallery-dl to use (the person's own, MDM's or the system's), as
     /// `mdm_tools::installed` and its kin find them.
     pub ytdlp: Option<Installed>,
+    /// Whether that yt-dlp is one the person picked (Helpers, "Use another program...").
+    pub ytdlp_picked: bool,
     pub ffmpeg: Option<Installed>,
     pub gallery: Option<Installed>,
     /// MDM's own Node.js (`mdm_tools::node::installed`).
@@ -47,13 +49,35 @@ impl Found {
     /// window's thread.
     pub fn read(dir: &Path) -> Found {
         use mdm_tools::autoupdate::{Tool, ready};
+        use mdm_tools::chosen;
         Found {
             ytdlp: mdm_tools::installed(dir),
+            ytdlp_picked: chosen::in_use(dir, chosen::Helper::YtDlp).is_some(),
             ffmpeg: mdm_tools::ffmpeg::installed(dir),
             gallery: mdm_tools::gallery::installed(dir),
             node: mdm_tools::node::installed(dir),
             ytdlp_ready: ready(dir, Tool::YtDlp),
             gallery_ready: ready(dir, Tool::GalleryDl),
+        }
+    }
+}
+
+/// A yt-dlp MDM doesn't update, which may be what a failed look-up is about (#2973, #2731).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotOurs {
+    /// The system's copy.
+    System,
+    /// One the person picked.
+    Picked,
+}
+
+impl NotOurs {
+    /// `ytdlp`, `picked` by the person or not: None for MDM's own.
+    pub fn of(ytdlp: &Installed, picked: bool) -> Option<NotOurs> {
+        if picked {
+            Some(NotOurs::Picked)
+        } else {
+            ytdlp.is_system().then_some(NotOurs::System)
         }
     }
 }
@@ -284,11 +308,13 @@ impl Shared {
 }
 
 /// What moves when the helpers may have changed: mdm_tools' generation (an install, an update, a
-/// removal, a program chosen), and on Android the helpers the app carries, once unpacked.
+/// removal, a program chosen), and on Android the helpers the app carries, once unpacked. Asked
+/// every frame ([`Shared::tick`]), so it only looks: it waited for the unpacking, and the app's
+/// first frame with it (#2736).
 fn generation() -> u64 {
     let moved = mdm_tools::autoupdate::generation() << 1;
     #[cfg(target_os = "android")]
-    return moved | u64::from(mdm_tools::android::helpers().is_some());
+    return moved | u64::from(mdm_tools::android::ready());
     #[cfg(not(target_os = "android"))]
     moved
 }

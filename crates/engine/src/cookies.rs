@@ -124,6 +124,12 @@ impl CookieJar {
         }
     }
 
+    /// A request of the download went over HTTPS ([`CookieJar::note`]): from then on none over
+    /// plain HTTP carries credentials.
+    pub(crate) fn went_secure(&self) -> bool {
+        self.0.lock().unwrap().https
+    }
+
     /// The download's rules gave `url`'s request this `Cookie` header: each of its cookies is
     /// kept for `url`'s host (all its paths), unless the jar has one of that name for `url`
     /// already (a server's newer value) or a server removed it there.
@@ -185,7 +191,7 @@ impl CookieJar {
         if pairs.is_empty() {
             return None;
         }
-        HeaderValue::from_str(&pairs.join("; ")).ok()
+        crate::headertext::header_value(&pairs.join("; ")).ok()
     }
 
     /// An answer from `url` arrived: the cookies its `Set-Cookie` headers set (or remove) are

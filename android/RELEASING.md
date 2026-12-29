@@ -8,14 +8,13 @@ Building from source for yourself needs none of this: see [README.md](README.md)
 | File | Edition | For |
 |---|---|---|
 | `MisterDownloadManager-<version>-android-play.aab` | `play` | Google Play (an app bundle: Play makes each phone's APK from it) |
-| `MisterDownloadManager-<version>-android-arm64-v8a.apk` | `full` | most phones (64-bit ARM) |
-| `MisterDownloadManager-<version>-android-armeabi-v7a.apk` | `full` | older 32-bit ARM phones |
-| `MisterDownloadManager-<version>-android-x86_64.apk` | `full` | the emulator, x86 Chromebooks and tablets |
-| `MisterDownloadManager-<version>-android-universal.apk` | `full` | any of them (all three, the largest) |
+| `MisterDownloadManager-<version>-android-universal.apk` | `full` | GitHub and the website: any phone, tablet, Chromebook or emulator (arm64-v8a, armeabi-v7a and x86_64 in one file) |
 | `release-name.txt`, `release-notes.txt` | | the Play Console's release name and notes |
 | `SHA256SUMS.txt` | | every file's SHA-256 |
 
-All of them target API 36 and carry the same `versionName` and `versionCode`.
+All of them target API 36 and carry the same `versionName` and `versionCode`. The full edition
+is one universal APK only (the owner's call, 2026-12-20: one file, no confusion); 0.6.0 and
+0.6.1 also had an APK per ABI, which stay on their releases.
 
 ## The scripts
 
@@ -61,8 +60,9 @@ One key signs every release: the full edition's APKs, and the Play edition's app
 Google Play's **upload key** (Play App Signing keeps the key that signs what phones install).
 It is an RSA 4096 key, alias `mdm-release`, valid 30 years, in a PKCS12 keystore.
 
-- It lives on the maintainer's computer only, in the keys folder git ignores (`k/` at the
-  repository's root), beside a properties file:
+- It lives in two places: on the maintainer's computer, in the keys folder git ignores (`k/` at
+  the repository's root), and in the GitHub environment `android-release` (below). On the
+  computer it sits beside a properties file:
 
   ```properties
   storeFile=<the keystore, absolute or relative to this file>
@@ -74,8 +74,18 @@ It is an RSA 4096 key, alias `mdm-release`, valid 30 years, in a PKCS12 keystore
 - The build reads that file only through the `MDM_ANDROID_KEYSTORE_PROPS` environment variable,
   never from the repository. `preflight.mjs --release` refuses a properties file or keystore
   inside the repository that git doesn't ignore.
-- It never goes to CI: no secret holds it or its password. CI builds unsigned releases, to
-  prove they build (`.github/workflows/android.yml`, the **Release build (unsigned)** job).
+- On GitHub, the environment `android-release` holds it as four secrets: `ANDROID_KEYSTORE_B64`
+  (the keystore file in base64), `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
+  `ANDROID_KEY_PASSWORD`. Its deployment rule lets only tags `v*` use it, so only a pushed release
+  tag's run of `.github/workflows/android-release.yml` can read them, in its `sign` job; no job
+  of a pull request, a branch or a fork can. That job writes the keystore under the runner's
+  temporary folder for its signing step only and deletes it right after, whatever happened; the
+  passwords stay in that step's environment (`MDM_ANDROID_KEYSTORE`, `MDM_ANDROID_KEY_ALIAS`,
+  `MDM_ANDROID_STORE_PASSWORD`, `MDM_ANDROID_KEY_PASSWORD`, read by `sign-release.mjs`), which
+  `apksigner` and `jarsigner` read, never a command line. Replacing the key means replacing those
+  secrets too (`gh secret set <name> --env android-release`).
+- Pull requests build unsigned releases, to prove they build (`.github/workflows/android.yml`,
+  the **Release build (unsigned)** job).
 - Keep a copy of the keystore and its password somewhere safe and offline. A lost upload key
   can be replaced through Play's support (Play keeps the app signing key), but a lost key for
   the full edition means its users must uninstall it to install the next version.
@@ -148,56 +158,98 @@ build jobs at idle priority), 3 minutes after a one-line change in `crates/app` 
 
 ## Making a release
 
-There are two ways, with the same result: GitHub's runners build it and the maintainer signs it
-(the usual way), or the maintainer's computer builds and signs it.
+There are three ways, with the same files: a release tag builds, signs and attaches them on
+GitHub's runners (the usual way, nothing to do); a run there signed on the maintainer's computer
+(the fallback); or the maintainer's computer builds and signs it.
 
-### Built by GitHub, signed here
+### Built and signed by GitHub, on the release tag
 
-1. Start **Actions → Android release → Run workflow** on `main` (a `v*` tag starts it too):
-   `.github/workflows/android-release.yml` builds `libmdm.so` with the release profile for each
-   edition and ABI in six parallel jobs, then the AAB and the APKs from them with
-   `build-android.mjs release --unsigned --native` (the same Gradle runs, versionCode and file
-   names as a release built here), checks them with `verify-release.mjs --unsigned`, and records
-   each file's build provenance. Its artifact `android-release-unsigned` holds the unsigned
-   release and `build-info.json` (the commit, version and profile). With no cache, a run took
-   23 minutes: the six `libmdm.so` jobs 13 to 17 minutes side by side, then 5 minutes for the
-   AAB and APKs (the maintainer's computer takes hours for the same at two build jobs). Runs on
-   `main` keep the dependencies' build in a cache per ABI, which a tag's run reads.
+The tag `vX.Y.Z` ([RELEASING.md](../RELEASING.md)) starts `.github/workflows/android-release.yml`
+beside the desktop release:
 
-   Then the run tries its own release on a device: the `smoke` job installs both editions'
-   x86_64 builds (the full edition's APK, and the Play edition's universal APK made from its AAB
-   by bundletool, as Play makes one) in an Android 14 emulator and runs
-   `tools/android/smoke.sh --release` with each: a fresh install's first start opening the
-   phone's own language page (never the desktop's setup window), a download from the lab server
-   finishing under its own name, and no crash. They are the release's own files, minified as
-   published, signed in that job with a throwaway key it makes (a phone installs only a signed
-   APK; the release key never comes there). Its screenshots and logs are the artifact
-   `android-release-smoke`. It adds about 3 minutes to the run (2 min 47 s in its first run,
-   after the AAB and APKs; the lab server it downloads from is built beside `libmdm.so`). A run
-   whose smoke test failed can't be signed: `sign-release.mjs` takes only a successful run.
-2. On the maintainer's computer, with the same commit checked out:
+1. It builds `libmdm.so` with the release profile for each edition and ABI in six parallel jobs,
+   then the AAB and the APK from them with `build-android.mjs release --unsigned --native` (the
+   same Gradle runs, versionCode and file names as a release built here), checks them with
+   `verify-release.mjs --unsigned`, and records each file's build provenance. Its artifact
+   `android-release-unsigned` holds the unsigned release and `build-info.json` (the commit,
+   version and profile). With no cache, a run took 23 minutes: the six `libmdm.so` jobs 13 to 17
+   minutes side by side, then 5 minutes for the AAB and APK (the maintainer's computer takes
+   hours for the same at two build jobs). Runs on `main` keep the dependencies' build in a cache
+   per ABI, which a tag's run reads.
+2. The `smoke` job tries the release on a device: it installs both editions (the full edition's
+   universal APK, and the Play edition's universal APK made from its AAB by bundletool, as Play
+   makes one) in an Android 14 emulator and runs `tools/android/smoke.sh --release` with
+   each: a fresh install's first start opening the phone's own language page (never the
+   desktop's setup window), a download from the lab server finishing under its own name, and no
+   crash. They are the release's own files, minified as published, signed in that job with a
+   throwaway key it makes (a phone installs only a signed APK). Its screenshots and logs are the
+   artifact `android-release-smoke`. It adds about 3 minutes to the run.
+3. The `sign` job, only once the smoke test passed, signs the release with the release key from
+   the `android-release` environment (above) through `sign-release.mjs --from`: the same checks
+   and signing as on the maintainer's computer (below), ending with `verify-release.mjs
+   --expect-cert` and the release certificate. Any failure stops there: nothing unsigned or
+   signed with another key goes further. It keeps the universal APK with
+   `MisterDownloadManager-X.Y.Z-android-SHA256SUMS.txt` (artifact `android-release-signed`, 30
+   days) and the signed `-play.aab` with `release-name.txt`, `release-notes.txt` and the whole
+   release's `SHA256SUMS.txt` (artifact `android-release-play`, 90 days: download it for the Play
+   Console, below).
+4. The `attach` job puts the universal APK and its SHA256SUMS on the tag's GitHub release
+   (`tools/android/attach-release.mjs`), then starts the website's rebuild (`pages.yml`, through
+   `gh workflow run` with the job's own token: its APK button links the latest release's APK
+   only once a build has seen it there). That release is published by `release.yml`, which may wait hours
+   for the Windows signing's approval: if it isn't there yet, the job ends quietly, and
+   `release.yml`'s publish job attaches the files from `android-release-signed` right after it
+   publishes. Whichever comes second attaches them, so neither waits for the other. Before
+   uploading, the files are checked again (names for the tag's version, the sums, the APK's
+   `lib/<abi>/libmdm.so` for each of the three ABIs, every APK's signature and the release
+   certificate); a file already on the release is left as it is when
+   it has the same contents, and one with other contents stops the job (never replaced).
 
-   ```sh
-   MDM_ANDROID_KEYSTORE_PROPS=<the properties file> node tools/android/sign-release.mjs --run latest
-   ```
+If the files are missing from a release anyway (both jobs failed, or the artifact expired), run
+from a checkout of the tag: `node tools/android/attach-release.mjs --tag vX.Y.Z --find-run
+<the tag's commit>` (with `--dir <folder>` instead, the files signed on the maintainer's
+computer below: the universal APK and the SHA256SUMS file, as `--assets-from <signed folder> --out
+<folder>` makes them). Whenever it adds a file it starts the website's rebuild too, wherever it
+runs (`--no-pages` to skip it); never attach the APK by hand with `gh release upload`, which
+leaves the site linking the releases page until its next build. `--dry-run` checks and says
+what it would upload. If the files went up but starting `pages.yml` was refused (the job's log
+says "rebuilding the website"), a rerun adds nothing and so starts nothing: start it by hand with
+`gh workflow run pages.yml --repo anefzaoui/misterdownloadmanager --ref main` (or **Actions →
+Website → Run workflow** on `main`).
 
-   (`--run <id>` for another run of this commit; `--out <dir>`, `target/android-release` by
-   default.) It checks that the run is this repository's `android-release.yml` on `main` or a
-   tag, for the commit checked out, and each file's provenance (`gh attestation verify`); that
-   `build-info.json` names this commit and its versionCode, `SHA256SUMS.txt` matches and the
-   files are a release's; then signs the APKs with `apksigner` (v1, v2 and v3) and the AAB with
-   `jarsigner` (SHA-256, SHA384withRSA, as the Gradle build signs it), checks that signing
-   changed no entry of any file (the AAB only gains its signature's files), and runs
-   `verify-release.mjs --expect-cert` with the certificate above. The key and its passwords
-   never leave this computer: they reach `apksigner` and `jarsigner` through their environment.
-3. Optional: a quick look at the signed files on an emulator or a phone (the Play edition as
-   below, with bundletool). The `smoke` job of step 1 is the release build's device run;
-   signing changes no entry of the files it ran (step 2 checks that), so this look is for the
-   eye, not the only time the release build starts on a device.
+To try the workflow, run it by hand (**Actions → Android release → Run workflow**, on a branch)
+or push the commit to a branch `android-release/<name>`: it builds and tests the same way, and
+the `sign` job signs with a throwaway key it makes (no environment, no secret), checks the result
+against that key's certificate, and keeps the files 3 days as `android-throwaway-signed` and
+`android-throwaway-play`. Nothing is attached anywhere.
 
-To try a change to the workflow or the release build before it is on `main`, push the commit to
-a branch `android-release/<name>`: that runs the workflow, and `sign-release.mjs --any-branch`
-signs such a run (to test, never to publish).
+### Built by GitHub, signed here (the fallback)
+
+If a tag's `sign` job can't run (the environment's secrets missing or replaced), a successful
+run is signed on the maintainer's computer instead, with the same commit checked out:
+
+```sh
+MDM_ANDROID_KEYSTORE_PROPS=<the properties file> node tools/android/sign-release.mjs --run latest
+```
+
+(`--run <id>` for another run of this commit; `--out <dir>`, `target/android-release` by
+default.) It checks that the run is this repository's `android-release.yml` on `main` or a tag,
+for the commit checked out, and each file's provenance (`gh attestation verify`); that
+`build-info.json` names this commit and its versionCode, `SHA256SUMS.txt` matches and the files
+are a release's; then signs the APK with `apksigner` (v1, v2 and v3) and the AAB with
+`jarsigner` (SHA-256, SHA384withRSA, as the Gradle build signs it), checks that signing changed
+no entry of any file (the AAB only gains its signature's files), and runs `verify-release.mjs
+--expect-cert` with the certificate above. The passwords reach `apksigner` and `jarsigner`
+through their environment. Then attach the APK with `attach-release.mjs` (`--assets-from`, then
+`--tag ... --dir`, above).
+
+Optional: a quick look at the signed files on an emulator or a phone (the Play edition as below,
+with bundletool). The `smoke` job is the release build's device run; signing changes no entry of
+the files it ran (`sign-release.mjs` checks that), so this look is for the eye, not the only time
+the release build starts on a device.
+
+A run from a branch `android-release/<name>` is signed here only with `sign-release.mjs
+--any-branch` (to test, never to publish).
 
 ### Why the release keeps fat LTO
 
@@ -234,8 +286,9 @@ fastest `libmdm.so`), `--unsigned` (no key: CI's; it adds `build-info.json`), `-
 (each edition's `libmdm.so` already built, as `<dir>/<edition>/<abi>/`: CI's) and, after `--`,
 more Gradle options
 (`-- --max-workers=2`). It runs Gradle twice with the same version, `bundlePlayRelease` then
-`assembleFullRelease` (AGP builds no app bundle while the APKs are split per ABI, so a run
-that builds a bundle splits nothing); each edition's Rust is built into its own folder
+`assembleFullRelease` (one APK with every ABI's libraries: the build splits nothing per ABI;
+it is named `universal` only when it holds all three; with `--abis` naming fewer, the APK is named
+for the ABIs it holds, e.g. `x86_64` or `arm64-v8a+x86_64`, so it is never attached); each edition's Rust is built into its own folder
 under `CARGO_TARGET_DIR` (else the repository's `target/`). A release build of all three ABIs
 takes a few hours with two build jobs, as `libmdm.so` is optimised as one unit for each ABI
 and edition. When it is done, it checks every file's signature (`apksigner`, `jarsigner`) and
@@ -245,10 +298,11 @@ that all carry one certificate, and writes the release's name, notes and `SHA256
 
 - the AAB: `bundletool validate`; its manifest (as bundletool reads it) targets API 36, asks
   for no `REQUEST_INSTALL_PACKAGES` or `INSTALL_PACKAGES`, locks no orientation and refuses no
-  resizing; its code has no package installer (no updater); every ABI has `libmdm.so` and the
-  frozen yt-dlp;
-- the APKs: each ABI's has its own libraries, the universal one all three, none a frozen
-  yt-dlp; API 36 and the AAB's version;
+  resizing; no part of the full edition's updater is in its code, its manifest or its
+  `libmdm.so`; every ABI has `libmdm.so` and the frozen yt-dlp;
+- the APK: exactly one, with every ABI's libraries (the release's three), no frozen yt-dlp;
+  API 36 and the AAB's version; its updater there; not debuggable (a debug build takes a test's
+  update address);
 - the signatures: v1 (JAR signing), APK Signature Scheme v2 and v3 on every APK, the AAB JAR-signed, one
   certificate for all, and with `--expect-cert` the one above.
 
@@ -275,9 +329,11 @@ Once, when the app is created in the Play Console:
    upload key reset there (**Request upload key reset**) with a new key's certificate:
    `keytool -export -rfc -keystore <new keystore> -alias <alias> -file upload_certificate.pem`.
 
-Each release then: upload the `-play.aab`, paste `release-name.txt` as the release name and
+Each release then: upload the `-play.aab` (the tag's run's `android-release-play` artifact:
+`gh run download <run> -n android-release-play`), paste `release-name.txt` as the release name and
 `release-notes.txt` as its notes, and roll it out on the track.
 
-The full edition's APKs go to the GitHub release with `SHA256SUMS.txt`; their signing
-certificate is the one above, not Play's, so an APK from GitHub and the app from Play can't
+The full edition's universal APK goes to the GitHub release with its SHA256SUMS (the tag's
+`attach` job, above). Installed copies update themselves from those two files, found by their exact
+names and signed with the same certificate, so neither may change. Its signing certificate is the one above, not Play's, so an APK from GitHub and the app from Play can't
 update each other (Android asks to uninstall one first).

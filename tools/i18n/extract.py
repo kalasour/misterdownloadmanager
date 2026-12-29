@@ -24,8 +24,7 @@ hold, and any note written in the code as a `// i18n: …` comment on the line a
 at the end of its line (part of speech, what it refers to). The translation tool sends the
 notes with the text.
 `--check` fails when en.tsv is out of date (CI), or when the helper detection stops finding the
-labels of its self-test. After writing en.tsv, Weblate's PO files (i18n/po/, tools/i18n/po.py)
-are written again, so a new text reaches Weblate as an untranslated string.
+labels of its self-test.
 """
 
 import json
@@ -34,7 +33,6 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-import po  # noqa: E402
 from wrap import split_args  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -134,6 +132,8 @@ PLACES = {
     "refreshdlg.rs": "the Refresh download address window",
     "scheduler.rs": "the Scheduler window",
     "settings.rs": "the settings",
+    "toolbar.rs": "the Customize toolbar window",
+    "toolbarmenu.rs": "the main window",
     "torrentdlg.rs": "the Add torrent window",
     "torrents.rs": "torrent downloads",
     "tray.rs": "the tray icon's menu",
@@ -153,6 +153,7 @@ PLACEHOLDERS = {
     "text": "text the user searched for", "mb": "a number of megabytes",
     "hours": "a number of hours", "h": "hours", "m": "minutes", "s": "seconds",
     "name": "a file name", "count": "a number", "rate": "a speed such as \"1.2 MB/sec\"",
+    "key": "a key name such as \"Alt\"",
 }
 NOTE = re.compile(r"//\s*i18n:\s*(.*)$")
 # A text chosen before it is translated (an `if`/`match` arm, a tuple, `Some(…)`, a `let`): a
@@ -568,9 +569,6 @@ def main():
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(text, encoding="utf-8", newline="")
     print(f"{len(rows)} texts, {len(plurals)} plural(s) -> {OUT}")
-    # Weblate's copy (i18n/po/): the template and every language's file follow en.tsv's rows
-    # (a new language's first file needs babel: po.py export writes it, and CI asks for it).
-    po.export(new_files=False)
     return 0
 
 

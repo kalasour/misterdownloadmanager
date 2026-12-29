@@ -1410,6 +1410,16 @@ html[lang|="it"] .said-tr[data-same="it"], html[lang|="tr"] .said-tr[data-same="
   .vs-time .vs-v { font-size: 19px; }
   .prose .alt-why { grid-template-columns: 1fr; }
   .vs-bar { width: calc(var(--t) * 60%); }
+  /* A comparison page's table (build.py pair_tables): the field over the two programs' values,
+     side by side, each named by its column's heading. */
+  .side-pair, .side-pair tbody { display: block; }
+  .side-pair thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .side-pair tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; padding: 12px 0; border-top: 1px solid var(--line); }
+  .side-pair :is(th, td) { display: block; padding: 0; border: 0; text-align: start; }
+  .side-pair td, .side-pair td code { overflow-wrap: anywhere; }
+  .side-pair td code { white-space: normal; }
+  .side-pair tbody th { grid-column: 1 / -1; padding-bottom: 6px; color: var(--ink); }
+  .side-pair td::before { content: attr(data-label); display: block; margin-bottom: 2px; font-size: 11px; font-weight: 750; font-stretch: 74%; letter-spacing: .045em; color: var(--ink-3); }
 }
 
 /* ---- Coming with the next version (build.py coming_banner) -------------------------------------- */
@@ -1860,6 +1870,8 @@ html[lang|="it"] .said-tr[data-same="it"], html[lang|="tr"] .said-tr[data-same="
 .droid-act { margin-top: 28px; }
 .droid-fields dd { font-size: 16px; font-weight: 600; }
 .droid-fields code { font-size: .9em; }
+/* An odd number of entries: the last one takes the whole row, its line right across. */
+.droid-fields > div:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .droid-get-inner { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: clamp(28px, 4.5vw, 72px); align-items: start; }
 .droid-get-inner .sec-intro { margin-bottom: 0; }
 .droid-get-act .getapp { margin-top: 6px; }
@@ -1868,9 +1880,9 @@ html[lang|="it"] .said-tr[data-same="it"], html[lang|="tr"] .said-tr[data-same="
 /* The download page's Android row: its name and tag, the two buttons, then the files. */
 .dl-droid { grid-template-columns: minmax(0, 220px) minmax(0, 1fr); grid-template-rows: auto auto auto 1fr; align-items: start; }
 .dl-droid > .getapp { grid-column: 2; grid-row: 1 / 3; margin-top: 4px; }
-.dl-droid > .dl-droid-files { grid-column: 2; grid-row: 3; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 6px; border-top: 1.5px solid var(--ink); padding-top: 4px; }
+/* Two rows side by side: the one universal APK, then Google Play (build.py android_files). */
+.dl-droid > .dl-droid-files { grid-column: 2; grid-row: 3; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 6px; border-top: 1.5px solid var(--ink); padding-top: 4px; }
 .dl-droid > .dl-droid-files > div:first-child { border-inline-start: 0; padding-inline-start: 0; }
-.dl-droid > .dl-droid-files > div:nth-child(5) { grid-column: 1 / -1; border-inline-start: 0; border-top: 1px solid var(--line); padding-inline-start: 0; }
 .dl-droid-files .file { font-family: var(--mono); font-size: 13px; font-weight: 600; letter-spacing: 0; text-transform: none; }
 .dl-droid-files dt a { color: var(--link); }
 .dl-droid > .dl-droid-fine { grid-column: 2; grid-row: 4; color: var(--ink-3); }
@@ -1886,8 +1898,6 @@ html[lang|="it"] .said-tr[data-same="it"], html[lang|="tr"] .said-tr[data-same="
   [dir="rtl"] .droid-label-card { margin: -64px auto 0 0; transform: rotate(-1.2deg); }
   .dl-droid { grid-template-columns: 1fr auto; }
   .dl-droid > :is(.getapp, .dl-droid-files, .dl-droid-fine) { grid-column: 1 / -1; grid-row: auto; }
-  .dl-droid > .dl-droid-files { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .dl-droid > .dl-droid-files > div:nth-child(3) { border-inline-start: 0; padding-inline-start: 0; }
 }
 @media (max-width: 720px) {
   .dl-droid > .dl-droid-files { grid-template-columns: minmax(0, 1fr); }

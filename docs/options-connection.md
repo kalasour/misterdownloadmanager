@@ -35,7 +35,7 @@ More isn't always faster: many servers allow only a few connections from one add
 
 ## Settings for one site: User-Agent, headers, proxy {#site-rules}
 
-**Site rules...** opens **Site rules**: for every download from a site, a **User-Agent**, request headers, a number of connections, **Always connect the way a browser does** and a proxy (as in Options, none, or one of its own with its login). The list shows each rule's **Site**, **Connections**, **User-Agent**, **Headers**, **Browser** and **Proxy**; **New**, **Edit**, **Delete**, **Move up** and **Move down** change it.
+**Site rules...** opens **Site rules**: for every download from a site, a **User-Agent**, request headers, a number of connections, **Always connect the way a browser does** and a proxy (as in Options, none, or one of its own with its login), and whether its Cookie and Authorization go [on to unprotected (http) addresses](connections-and-speed.md#site-rules). The list shows each rule's **Site**, **Connections**, **User-Agent**, **Headers**, **Browser** and **Proxy**; **New**, **Edit**, **Delete**, **Move up** and **Move down** change it.
 
 Each setting comes from the first rule in the list that names the site and sets it, so put a narrower rule (`dl.example.com`) above a wider one (`*.example.com`). Use it when one site wants a particular User-Agent, an extra header, fewer connections, only browsers, or a proxy the others don't need. Every field is explained in [Site rules](connections-and-speed.md#site-rules).
 

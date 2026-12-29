@@ -118,7 +118,7 @@ impl Notice {
             // i18n: a notice when a download's folder can't be written (no permission, a read-only drive): the download goes on in another folder; {name} = the file's name, {folder} and {place} = folders' paths
             t("MDM can't save into {folder}, so {name} is downloading to {place} instead."),
             &[
-                ("name", &crate::i18n::isolate(name)),
+                ("name", &crate::i18n::file_name(name)),
                 ("folder", &shown(original)),
                 ("place", &shown(place)),
             ],

@@ -734,15 +734,7 @@ pub fn paint_inked(
     let Some((src, tint)) = source(need, px, ink, enabled) else {
         return false;
     };
-    let img = egui::Image::new(src);
-    if let Ok(egui::load::TexturePoll::Ready { texture }) = img.load_for_size(ui.ctx(), rc.size()) {
-        painter.image(
-            texture.id,
-            rc,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            tint,
-        );
-    }
+    crate::winui::paint_icon_tinted(ui, painter, src, rc, tint);
     true
 }
 

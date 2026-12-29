@@ -9,6 +9,7 @@ unsafe-code | crates/engine/src/sparse.rs | | the engine's sparse-file and compr
 unsafe-code | crates/engine/src/disk.rs | | the free-space probe's calls (two on Windows, one on macOS), each marked where it is allowed
 unsafe-code | crates/engine/src/ram.rs | | the memory-size reads (one Windows call, two macOS sysctl reads)
 unsafe-code | crates/crash/examples/crashy.rs | | test program that crashes on purpose (a null write, the crash handler)
+unsafe-code | third_party/minidumper/src/** | | minidumper 0.11.0 as published (its IPC's system calls), patched in; MDM's one change (marked MDM:) adds no unsafe code
 
 # loopback
 loopback | crates/remote/tests/server.rs | for listen in ["0.0.0.0" | addresses the test makes the server refuse; nothing listens on them
@@ -16,7 +17,6 @@ loopback | crates/remote/tests/server.rs | for listen in ["0.0.0.0" | addresses 
 # data-dir
 data-dir | crates/cli/tests/launcher.rs | | the launcher starts this test's own program, copied in as a stand-in for the app; no MDM runs
 data-dir | tools/lab/macos/showcase.sh | | lib.sh's start function gives every copy its own MDM_DATA_DIR (mdm_settings writes it first)
-data-dir | tools/lab/update/upd-win.ps1 | | each copy is portable, with its own data folder beside it (data\ next to the copied program)
 
 # android-exported
 android-exported | android/app/src/main/AndroidManifest.xml | .MainActivity | the launcher activity: Android starts it, and it takes shared links and files (SEND, VIEW)
@@ -32,8 +32,23 @@ debug-code | crates/app/src/secrets.rs | eprintln!("Error: {f}") | --forget-sign
 debug-code | crates/app/src/i18n.rs | eprintln!("translations: {p}") | a catalog problem found when the catalogs load, for whoever runs MDM from a terminal; the catalog tests keep one from shipping
 debug-code | crates/app/src/pacfetch.rs | eprintln!( | a proxy script that can't be fetched, said on the terminal MDM runs from (an English message for a person, not a debug print); a candidate for the log as well
 
+# header-text: values that are always ASCII, or whose refusal is meant.
+header-text | crates/app/src/app.rs | HeaderValue::from_str(&format!("Basic {token}")) | a sign-in in base64
+header-text | crates/aria2/src/http.rs | HeaderValue::from_str(o).ok() | an Origin given back to its page, read from its header as ASCII first
+header-text | crates/debrid/src/lib.rs | self.bearer_auth(key) | only a key with a line break gets here, to be refused by reqwest too, so that nothing is asked
+header-text | crates/engine/src/browserlike.rs | HeaderValue::from_str(&hints) | sec-ch-ua, written by MDM from a version number
+header-text | crates/engine/src/download.rs | HeaderValue::try_from(value) | takes a value of any type; its callers give a HeaderValue or a constant
+header-text | crates/remote/src/client.rs | .bearer_auth(&peer.token) | the token another MDM made for this one, ASCII
+header-text | crates/labserver/src/pages.rs | header::HeaderValue::from_str(p).ok() | the test server's Referrer-Policy, one of a few ASCII words
+header-text | crates/labserver/src/server.rs | HeaderValue::from_str(&format!("bytes */{size}")) | a size the test server writes
+header-text | crates/labserver/src/server.rs | HeaderValue::from_str(value) | the test server's Content-MD5, in base64
+header-text | crates/labserver/src/server.rs | HeaderValue::from_str(coding) | the test server's Content-Encoding, a coding's name
+header-text | crates/labserver/src/server.rs | HeaderValue::from_str(&text).ok() | the test server's Retry-After, a number or a date it writes
+
 # private-path
 private-path | CLAUDE.md | @notes/ | the agent guide's include of an optional, git-ignored notes file; it names no computer or person
 
-# english-row: words a language uses as they are in English (a native speaker kept them on Weblate).
-english-row | i18n/it.tsv | Offline | Italian uses "offline" as it is (kept by an Italian translator on Weblate)
+# english-row: words a language uses as they are in English (a native speaker kept them).
+english-row | i18n/it.tsv | Offline | Italian uses "offline" as it is (kept by an Italian translator)
+english-row | i18n/sv.tsv | Maximum | the Swedish word is the same (suggested by a Swedish translator)
+english-row | i18n/sv.tsv | Ma&ximum | the Swedish word is the same (suggested by a Swedish translator)

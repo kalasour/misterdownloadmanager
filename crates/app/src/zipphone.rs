@@ -110,7 +110,7 @@ impl ZipPreview {
                         .cloned()
                         .collect::<Vec<_>>()
                         .join(" · ");
-                    let title = crate::i18n::isolate(name);
+                    let title = crate::i18n::file_name(name);
                     let row = Row::new(&title)
                         .summary(&detail)
                         .trailing(Trailing::Switch(rows.ticks[i]));

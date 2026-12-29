@@ -101,7 +101,7 @@ impl Matcher {
 
 /// Torrent settings' excluded file names (#2696, #2738): one search a line, as the box over
 /// a torrent's files reads it (`*.lnk`, `*.exe`, `*sample*`); a file any line matches starts
-/// unticked in Add torrent and is left out by RSS rules. A line that leaves out (`!...`) or
+/// unticked in Add torrent and is left out of torrents added without asking (excludednames.rs). A line that leaves out (`!...`) or
 /// isn't valid matches nothing here: [`excluded_line_error`] refuses it where it's typed.
 #[derive(Default)]
 pub struct Excluded(Vec<Matcher>);

@@ -57,15 +57,20 @@ newest one at once.
 - **Playlists and channels**: paste a playlist's or a channel's address and the window lists its
   videos, all ticked. One quality applies to all of them, and they go into a folder named after
   the list. A channel is listed 50 videos at a time, with **Load more**.
+- **A video opened from a playlist**: paste a YouTube link that names both (`watch?v=…&list=…`)
+  and MDM asks first, before looking anything up: **This video**, or **The whole playlist**.
 - **A playlist's file names**: name every video from a template, its number in the list (with
   leading zeros, so the files sort in order), title, channel, upload date and id, such as
   `01 - Title`. The window shows the first file's name as you type.
 - **A playlist's subtitles**: the same Subtitles row as for one video, applied to every video of
-  the list, saved beside each one or put inside it.
+  the list, saved beside each one or put inside it. Or **Subtitles only**: just the subtitles of
+  every video, each in the language it is spoken in.
 - **Subtitles**: the uploader's languages first, then the site's automatic captions. They are
   saved beside the video, or put inside an MP4 or MKV file with ffmpeg. **Subtitles only** saves
   just the subtitle files, without the video, in one click: from the window, where it picks a
   language for you, or from the browser's video button.
+- **The thumbnail alone**: **Thumbnail only** saves the video's picture, the largest the site has,
+  as a JPEG named like the video, without the video. The browser's video button offers it too.
 - **The sound alone**: **Audio only MP3** at its best variable bitrate or at 320, 256, 192 or
   128 kbps, **Audio only OPUS**, and **Audio only FLAC**, with an honest note that FLAC can't
   add quality the site's sound doesn't have.

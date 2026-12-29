@@ -2,7 +2,7 @@
 
 [← Back to docs index](README.md)
 
-Put the downloads in a queue, open the **Scheduler**, and on the queue's **Files in the queue** tab set **Download [N] files at the same time** to 1. Click **Apply**, then start the queue. MDM then downloads the queue's files one after the other, in the order the list shows. Downloads you start yourself with **Start Download** run at once, outside the queue.
+Put the downloads in a queue, open the **Scheduler**, and on the queue's **Files in the queue** tab set **Download [N] files at the same time** to 1. Click **Apply**, then start the queue. MDM then downloads the queue's files one after the other, in the order the list shows. The number applies to what the queue starts: downloads you start yourself, with **Resume** or **Start Download**, run at once, whatever the number. Those that are in the queue still count: while one of them runs, a started queue starts that many fewer of its other files. To run several selected downloads one after the other, start their queue instead of resuming them.
 
 ## Steps
 

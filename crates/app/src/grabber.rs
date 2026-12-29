@@ -218,6 +218,7 @@ impl Link {
         self.page
             && self.state == LinkState::Online
             && self.found.referer.is_none()
+            && self.found.page.is_none()
             && !self.found.from_page
             && self.read.is_none()
             && !self.known
@@ -1272,9 +1273,9 @@ impl Grabber {
         // before the Size column.
         const NAME_LEDGE: f32 = 78.0;
         const NAME_FLOOR: f32 = 220.0;
-        let widest = REMEDIES
+        let widest = remedies()
             .iter()
-            .map(|source| winui::text_width(&p, crate::i18n::t(source)))
+            .map(|words| winui::text_width(&p, words))
             .fold(0.0_f32, f32::max);
         let room = head.width() - NAME_LEDGE - NAME_FLOOR - 70.0 - 14.0;
         let state_w = (widest + 10.0).clamp(118.0, 260.0).min(room.max(118.0));
@@ -1307,7 +1308,7 @@ impl Grabber {
                 .links
                 .iter()
                 .map(|l| match c {
-                    0 => crate::i18n::isolate(&l.shown_name()),
+                    0 => crate::i18n::file_name(&l.shown_name()),
                     1 => l.size.map(crate::dialogs::dialog_size).unwrap_or_default(),
                     _ => state_text(&l.state),
                 })
@@ -1509,7 +1510,7 @@ impl Grabber {
                                 16.0,
                             );
                             let left = glyph.x + 19.0 + crate::fileicons::INDENT;
-                            let name = crate::i18n::isolate(&l.shown_name());
+                            let name = crate::i18n::file_name(&l.shown_name());
                             winui::fit(
                                 ui,
                                 clip,
@@ -1957,16 +1958,32 @@ fn state_text(s: &LinkState) -> String {
 }
 
 /// The words `state_of` puts in the Status column for a failure whose sentence ends in advice,
-/// so the column can be as wide as the longest of them (a test keeps the two in step).
-const REMEDIES: [&str; 7] = [
-    "Alt+click the link",
-    "Open in browser",
-    "Refresh the address",
-    "Download it again",
-    "Can't resume",
-    "Try again later",
-    "Not found",
-];
+/// so the column can be as wide as the longest of them (a test keeps the two in step). The
+/// first names the key held while clicking the link (Options → General → Keys).
+fn remedies() -> Vec<String> {
+    vec![
+        bypass_remedy(),
+        crate::i18n::t("Open in browser").to_owned(),
+        crate::i18n::t("Refresh the address").to_owned(),
+        crate::i18n::t("Download it again").to_owned(),
+        crate::i18n::t("Can't resume").to_owned(),
+        crate::i18n::t("Try again later").to_owned(),
+        crate::i18n::t("Not found").to_owned(),
+    ]
+}
+
+/// The remedy for a site whose bot check lets only browsers through: the key held while
+/// clicking the link (Options → General → Keys), then "+click the link".
+fn bypass_remedy() -> String {
+    crate::i18n::fmt(
+        // i18n: Link grabber, a link's status: the remedy from the failure's sentence, for a site whose bot check lets only browsers through; {key} is the key held while clicking the link (Alt by default)
+        crate::i18n::t("{key}+click the link"),
+        &[(
+            "key",
+            crate::settings::bypass_key_label(&crate::settings::bypass_key()),
+        )],
+    )
+}
 
 /// A look-up's failure as a link's status.
 pub fn state_of(e: &mdm_engine::Error) -> LinkState {
@@ -1981,7 +1998,10 @@ pub fn state_of(e: &mdm_engine::Error) -> LinkState {
         // A site's link that expired or was deleted (a WeTransfer transfer, #2706): its API's 404.
         mdm_engine::Error::Refused(mdm_engine::Refusal::Expired { .. }) => LinkState::Offline(404),
         // i18n: Link grabber, a link's status: the remedy from the failure's sentence, for a site whose bot check lets only browsers through. The sentence, with the same advice, is the cell's hover tip
-        mdm_engine::Error::BotCheck => failed(e, Some(crate::i18n::t("Alt+click the link"))),
+        mdm_engine::Error::BotCheck => LinkState::Failed {
+            short: bypass_remedy(),
+            full: crate::errors::describe(e),
+        },
         mdm_engine::Error::Refused(mdm_engine::Refusal::NeedsBrowser { .. }) => {
             // i18n: Link grabber, a link's status: the remedy from the failure's sentence, for a site link that is a web page, not the file (and a server that sent a web page instead of it). The sentence is the cell's hover tip
             failed(e, Some(crate::i18n::t("Open in browser")))
@@ -2096,6 +2116,7 @@ pub fn package_read(
             // And the package is named after the folder, not its page's address (an ID).
             package: drive.then(|| p.name.clone()),
             referer: Some(page.clone()),
+            page: from.page.clone(),
             // The browser's Google sign-in, for a folder shared with the account only: its
             // files are Drive's too.
             cookies: if drive { from.cookies.clone() } else { None },
@@ -3412,10 +3433,15 @@ mod tests {
                 other => panic!("{e:?} is not a failure: {other:?}"),
             })
             .collect();
-        let mut listed: Vec<String> = REMEDIES
-            .iter()
-            .map(|source| crate::i18n::t(source).to_owned())
-            .collect();
+        // `state_of` and `remedies` both call `bypass_remedy` for a bot check, so comparing them
+        // alone could not catch a wrong phrase. Check the phrase without calling that helper.
+        let held = crate::settings::bypass_key_label(&crate::settings::bypass_key());
+        assert_eq!(
+            shown[0],
+            format!("{held}+click the link"),
+            "BotCheck's short changed"
+        );
+        let mut listed: Vec<String> = remedies();
         use mdm_engine::hub::{HubError, Site};
         for e in [
             HubError::Limited {

@@ -1,0 +1,3 @@
+### Fixed
+
+- **Sharp small icons on high-resolution screens** ([#3312](https://github.com/anefzaoui/misterdownloadmanager/issues/3312), [#3521](https://github.com/anefzaoui/misterdownloadmanager/issues/3521), [#3554](https://github.com/anefzaoui/misterdownloadmanager/issues/3554), thanks to [@JiNiTaiMei2023](https://github.com/JiNiTaiMei2023) and [@andymachs](https://github.com/andymachs) for the reports): the icons of the Categories list, of the category drop-downs and of the Scheduler are drawn for the screen's own scale instead of enlarged from 16 pixels; in the other themes the small icons and the toolbar's no longer blur at 125, 150 or 225 %.

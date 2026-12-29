@@ -10,6 +10,8 @@ These pages explain each part of the program. The tutorials walk through the thi
 
 - **[Getting started](getting-started.md)** — install MDM (setup, portable or zip on Windows; the packages on Linux; the .dmg on a Mac), choose a language and find your way around the main window.
 - **[Your first download](guide-first-download.md)** — a two-minute walk-through from copied link to opened file.
+- **[Install on a Mac](guide-install-mac.md)** — the .dmg, macOS's Open Anyway, and the welcome window.
+- **[Install on Linux](linux.md)** — which file for your distribution: [Ubuntu, Mint and Debian](linux-ubuntu-debian.md), [Fedora and openSUSE](linux-fedora-opensuse.md), [Arch](linux-arch.md), [the AppImage](linux-appimage.md).
 
 ## Downloading
 
@@ -100,7 +102,8 @@ These pages explain each part of the program. The tutorials walk through the thi
   - [Stop MDM starting with Windows](guide-start-with-windows.md) — or start it with Windows.
   - [Close MDM with X](guide-close-or-keep-running.md) — quit, keep running in the tray, or minimize to the taskbar.
   - [MDM doesn't catch downloads](guide-mdm-not-catching-downloads.md) — what to check, in order.
-  - ["This site lets only browsers through"](guide-site-lets-only-browsers-through.md) — Alt+click, or a site rule.
+  - [The extension on every site and in private windows](guide-browser-extension-permissions.md) — Firefox's permissions, Chrome's site access, Snap and Flatpak browsers.
+  - ["This site lets only browsers through"](guide-site-lets-only-browsers-through.md) — click with the key chosen in Keys... (Alt by default), or a site rule.
   - [A whole playlist or channel](guide-video-playlist.md) — every video, one quality, numbered names.
   - [Retry failed downloads](guide-retry-failed-downloads.md) — start again by itself, and a download stuck at 99%.
   - [What a download's error means](guide-download-error-messages.md) — 403 Forbidden, 404, the link expired, a busy server, a missing drive.

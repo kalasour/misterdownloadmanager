@@ -57,7 +57,7 @@ fn real_free(dir: &Path) -> Option<u64> {
 /// must not leave a copy whose bytes were still in the cache.
 fn copy_flushed(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::copy(from, to)?;
-    std::fs::OpenOptions::new().write(true).open(to)?.sync_all()
+    mdm_engine::disk::flush(&std::fs::OpenOptions::new().write(true).open(to)?)
 }
 
 /// The folder `to` goes into, made if it isn't there (as a download's folder is made as it
@@ -188,7 +188,7 @@ pub fn move_unfinished(old: &Path, new: &Path, had_data: bool, disk: &Disk) -> R
             crate::i18n::t("{file} is already there"),
             &[(
                 "file",
-                &crate::i18n::isolate(&there.file_name().unwrap_or_default().to_string_lossy()),
+                &crate::i18n::file_name(&there.file_name().unwrap_or_default().to_string_lossy()),
             )],
         ));
     }

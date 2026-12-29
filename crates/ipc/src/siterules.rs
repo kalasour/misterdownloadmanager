@@ -37,6 +37,11 @@ pub struct SiteRule {
     /// Request headers added to every request to these sites (name, value), in this order. One
     /// the download already has (a Referer, a Cookie) is replaced.
     pub headers: Vec<(String, String)>,
+    /// The headers' credentials (Cookie, Authorization) go over plain HTTP too where a page, a
+    /// playlist or a redirect came over HTTPS. Off: they stay behind there. A rule for `http://…`
+    /// names those addresses itself, and sends them either way ([`SiteRule::over_http`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub http_too: bool,
     /// The proxy for these sites (#1960): None, Options → Proxy / Socks; "" none (straight to
     /// the server); else its address as typed (`host:port`, `http://…`, `socks5://…`,
     /// [`proxy_url`]), as a download's own proxy takes it.
@@ -51,6 +56,16 @@ pub struct SiteRule {
 }
 
 impl SiteRule {
+    /// Whether the rule's credentials go to an http address reached from an https one.
+    pub fn over_http(&self) -> bool {
+        self.http_too
+            || self
+                .site
+                .trim()
+                .get(..7)
+                .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+    }
+
     /// Whether the rule sets anything besides the number of connections (kept as an exception).
     pub fn sets_anything(&self) -> bool {
         !self.user_agent.trim().is_empty()
@@ -131,6 +146,8 @@ pub struct Applied {
     pub browser_like: bool,
     /// Each header from the first rule that sets it (names compared without case).
     pub headers: Vec<(String, String)>,
+    /// The names among them whose rule lets them go over plain HTTP ([`SiteRule::over_http`]).
+    pub over_http: Vec<String>,
     /// From the first exception that matches.
     pub connections: Option<u32>,
     /// From the first rule that matches and sets a proxy the engine can use (#1960); None:
@@ -172,7 +189,15 @@ pub fn matches(url: &Url, pattern: &str) -> bool {
     if port.is_some_and(|p| Some(p) != url.port_or_known_default()) {
         return false;
     }
-    glob(name.as_bytes(), host.as_bytes())
+    // A name typed as people read it (`bücher.de`), as an address spells it (`xn--bcher-kva.de`).
+    let name: Vec<String> = name
+        .split('.')
+        .map(|label| match url::Host::parse(label) {
+            Ok(url::Host::Domain(d)) if !label.is_ascii() && !label.contains('*') => d,
+            _ => label.to_owned(),
+        })
+        .collect();
+    glob(name.join(".").as_bytes(), host.as_bytes())
 }
 
 /// `*` matches any run of bytes (none included), every other byte itself.
@@ -230,6 +255,9 @@ pub fn for_url(rules: &[SiteRule], exceptions: &[(String, u32)], url: &Url) -> A
                 .any(|(n, _)| n.eq_ignore_ascii_case(name))
             {
                 out.headers.push((name.clone(), value.clone()));
+                if rule.over_http() {
+                    out.over_http.push(name.clone());
+                }
             }
         }
     }
@@ -336,6 +364,20 @@ mod tests {
         assert!(!matches(&u, "   "));
     }
 
+    /// A name with letters beyond ASCII is the one its address spells in Punycode.
+    #[test]
+    fn an_international_name_matches_its_address() {
+        let u = url("https://bücher.de/a.zip");
+        assert!(matches(&u, "bücher.de"));
+        assert!(matches(&u, "BÜCHER.de"));
+        assert!(matches(&u, "xn--bcher-kva.de"));
+        assert!(matches(&url("https://dl.bücher.de/a.zip"), "*.bücher.de"));
+        assert!(!matches(&url("https://bucher.de/a.zip"), "bücher.de"));
+        let applied = for_url(&[rule("bücher.de", "A")], &[("bücher.de".into(), 2)], &u);
+        assert_eq!(applied.user_agent.as_deref(), Some("A"));
+        assert_eq!(applied.connections, Some(2));
+    }
+
     /// `*` is any text, dots included, and `*.example.com` doesn't name example.com itself.
     #[test]
     fn a_star_is_any_text() {
@@ -411,6 +453,38 @@ mod tests {
             for_url(&rules, &[], &url("https://other.org/f")),
             Applied::default()
         );
+    }
+
+    /// Each header goes over plain HTTP as the rule it came from says: by its box, or because
+    /// the rule is for http addresses. The box is off in a rule that doesn't say.
+    #[test]
+    fn the_choice_about_http_is_the_headers_own_rules() {
+        let set = |site: &str, name: &str, http_too: bool| SiteRule {
+            site: site.into(),
+            headers: vec![(name.into(), "1".into())],
+            http_too,
+            ..SiteRule::default()
+        };
+        let u = url("http://dl.example.com/f");
+        let over = |rules: &[SiteRule]| for_url(rules, &[], &u).over_http;
+        assert!(over(&[set("dl.example.com", "Cookie", false)]).is_empty());
+        assert_eq!(over(&[set("dl.example.com", "Cookie", true)]), ["Cookie"]);
+        assert_eq!(
+            over(&[set("HTTP://dl.example.com", "Cookie", false)]),
+            ["Cookie"]
+        );
+        assert_eq!(
+            over(&[
+                set("dl.example.com", "Cookie", false),
+                set("*", "cookie", true),
+                set("*", "Authorization", true),
+            ]),
+            ["Authorization"],
+            "the first rule's Cookie, by its own choice"
+        );
+        let old: SiteRule = serde_json::from_str(r#"{"site":"a.test"}"#).unwrap();
+        assert!(!old.http_too && !old.over_http());
+        assert!(!serde_json::to_string(&old).unwrap().contains("http_too"));
     }
 
     #[test]

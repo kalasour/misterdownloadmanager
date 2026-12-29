@@ -397,7 +397,8 @@ pub(crate) async fn hls_file(
 /// relative, don't carry it): `refuse_programs=STATUS` answers STATUS, empty and without
 /// Cloudflare's `cf-mitigated` header, to a request without the `Sec-Fetch-Mode` header every
 /// browser sends (a program's: MDM's own connection, not its browser-like one);
-/// `refuse=STATUS` answers it to every request, the browser-like connection's too. With
+/// `refuse=STATUS` answers it to every request, the browser-like connection's too;
+/// `require_cookie=TEXT` answers 403 to one whose Cookie doesn't hold TEXT. With
 /// `refuse_from=ADDRESS`, only a client at that address is refused: in the Linux test machine,
 /// MDM at 127.0.0.1 is, the real yt-dlp it hands the video to, sent from 127.0.0.2
 /// (`--source-address`), isn't.
@@ -416,6 +417,15 @@ fn refusal(q: &HashMap<String, String>, headers: &HeaderMap, peer: IpAddr) -> Op
     };
     if let Some(s) = status("refuse") {
         return Some(s.into_response());
+    }
+    if let Some(want) = q.get("require_cookie") {
+        let has = headers
+            .get(header::COOKIE)
+            .and_then(|c| c.to_str().ok())
+            .is_some_and(|c| c.contains(want.as_str()));
+        if !has {
+            return Some(StatusCode::FORBIDDEN.into_response());
+        }
     }
     let a_program = !headers.contains_key("sec-fetch-mode");
     status("refuse_programs")

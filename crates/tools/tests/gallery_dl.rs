@@ -101,6 +101,7 @@ fn every_release_mdm_can_drive_saves_a_gallery() {
         lab.clear_log();
         let engine = mdm_tools::streams::Engine {
             handle: rt.handle().clone(),
+            named_over_https: false,
             opts: Default::default(),
         };
         let folder2 = data.path().join("gallery2");

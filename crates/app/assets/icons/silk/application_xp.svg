@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+<defs><linearGradient id="w" gradientUnits="userSpaceOnUse" x1="0" y1="1" x2="16" y2="15"><stop offset="0" stop-color="#7fa9e2"/><stop offset="1" stop-color="#4c6da6"/></linearGradient>
+<linearGradient id="t" gradientUnits="userSpaceOnUse" x1="1" y1="2" x2="15" y2="2"><stop offset="0" stop-color="#a4c4f2"/><stop offset="1" stop-color="#7ba6e4"/></linearGradient>
+<linearGradient id="c" gradientUnits="userSpaceOnUse" x1="2" y1="6" x2="14" y2="12"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#ececec"/></linearGradient></defs>
+<rect y="1" width="16" height="14" rx="1" fill="url(#w)"/>
+<path d="M1 2H15V3H1Z" fill="url(#t)"/>
+<path d="M1 2H2V3H1Z" fill="#dce8fa"/>
+<path d="M9 2H10V3H9ZM11 2H12V3H11Z" fill="#dedede"/>
+<path d="M13 2H14V3H13Z" fill="#ff6040"/>
+<path d="M1 4H15V14H1Z" fill="#fff"/>
+<path d="M1 4H15V5H1Z" fill="#d0d0d0"/>
+<path d="M2 6H14V12H2Z" fill="url(#c)"/>
+<path d="M1 13H15V14H1Z" fill="#c2c2c2"/>
+</svg>

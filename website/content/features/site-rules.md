@@ -34,6 +34,9 @@ Everything you leave empty works as before.
   system's keychain.
 - **User-Agent**: the name MDM gives itself to that site.
 - **Request headers**: one a line, like `Accept-Language: de`.
+- **Send Cookie and Authorization on to unprotected (http) addresses**: your choice for when a
+  secure (https) page or link leads to an unprotected (http) address, off unless you tick it. An
+  http address you add yourself gets them either way.
 - **Number of connections**: the site's own number.
 - **Always connect the way a browser does**: for sites that let only browsers through.
 

@@ -19,9 +19,10 @@ branches and the category or queue you were looking at.
 
 | Column | What it shows |
 |---|---|
-| **Source** | **Web** (a web server) or **Torrent**. |
+| **No.** | The row's place in the list as it is shown now: 1, 2, 3 from the top. The numbers follow the sorting, the category and the filters, so they always count what you see. It can't be sorted or filtered by. Hidden by default; enable it from the column header menu or **Columns...**. |
+| **Source** | **Web** (a web server), **Torrent** (added from a `.torrent` file) or **Magnet** (a torrent added from a magnet link). |
 | **File Name** | The file's name, after its type's icon: your system's own (Windows Explorer's, macOS Finder's, your Linux desktop's icon theme), or MDM's where the system has none. |
-| **Q** | A queue icon when the download is in a queue. |
+| **Q** | The icon of the queue the download is in, the same as under **Queues** in the Categories pane: yellow sheets with an arrow for the **Main download queue**, green ones with two arrows for the **Synchronization queue**, and a shape and colour of its own for each queue you make. Point at it for the queue's name; sort by it to see the list queue by queue. |
 | **Size** | The file's size, when the server told it. |
 | **Status** | How far it is, or **Complete**, **Error** and so on. |
 | **Time left** | While it downloads. |
@@ -29,6 +30,7 @@ branches and the category or queue you were looking at.
 | **Average speed** | What came in over that active time (its size so far divided by its **Download duration**), so a download that was paused or waited isn't counted slower. Blank until it has active time. Hidden by default, like **Download duration**. |
 | **Transfer rate** | The current speed. |
 | **Upload speed** | A torrent: what it sends to peers, while it runs. |
+| **Seeds** | A torrent: how many others have the whole of it, as its trackers and its peers report them. That says whether it can be downloaded to the end. It is the number **Other seeds** on the torrent's **General** tab shows. A stopped torrent keeps its last count; blank when none was made yet. Hidden by default; enable it from the column header menu or **Columns...**. |
 | **Peers** | A torrent's connected peers while it runs, seeders and leechers alike. |
 | **Share ratio** | A torrent: what it has sent to peers against what it took. |
 | **Last Try Date** | When it last ran. |
@@ -36,7 +38,7 @@ branches and the category or queue you were looking at.
 | **Description** | Your note from **Download File Info** or **Properties**. |
 | **Save To** | The folder the download is saved in (a torrent's or a gallery's own folder is in it). |
 
-- **Sort:** click a column title. Click again to reverse the order, and a third time to go back to the order of addition. **View → Arrange files** does the same from the menu (**By Save Path** sorts by the **Save To** column's folder).
+- **Sort:** click a column title (any but **No.**). Click again to reverse the order, and a third time to go back to the order of addition. **View → Arrange files** does the same from the menu (**By Save Path** sorts by the **Save To** column's folder).
 - **Move a column:** drag its title sideways.
 - **Resize a column:** drag the line between two titles; double-click it to fit the column to
   its contents. Every other list with columns in MDM (the Scheduler's files, Options' lists, the
@@ -51,12 +53,12 @@ branches and the category or queue you were looking at.
   **Alt+Up** and **Alt+Down** move it, **Enter** is **OK**. **File Name** always shows.
 
 MDM remembers the columns, their widths and the sort order. A list from an earlier version gets
-**Save To** at its end (shown), and **Download duration** after **Time left** and **Average speed** after it (both hidden by default);
+**Save To** at its end (shown), and **Download duration** after **Time left** and **Average speed** after it (both hidden by default), and **No.** first and **Seeds** before **Peers** (hidden too);
 right-click any column title or open **Columns...** to show or hide them.
 
 ## Filters
 
-Each column title has a faint funnel. Click it to filter the list by that column:
+Each column title but **No.** has a faint funnel. Click it to filter the list by that column:
 
 - **Source**, **Q** and **Status** offer a few values to tick, such as only **Error** under **Status**, or only **Not in a queue** under **Q**.
 - The other columns take text: type a word, and only rows whose cell contains it stay.
@@ -95,7 +97,7 @@ the whole window.
 ## The preview pane
 
 **View → Show preview pane**, the **Preview** button at the toolbar's end, or **Alt+P** opens a
-pane beside the list (on its left in right-to-left languages) with the selected download:
+pane beside the list (on its left in a right-to-left layout) with the selected download:
 
 - its picture: the one your file manager shows (Windows' thumbnail of a photo, a video, a PDF or
   a document, a program's own icon; on Linux your desktop's thumbnail, or one MDM makes of a
@@ -112,6 +114,22 @@ With several downloads selected it says how many, how many are finished and thei
 Drag the pane's edge to make it wider or narrower; its **x**, the button or Alt+P again hide it.
 MDM remembers it shown or hidden, and its width. In a language whose menu bar has P for a
 menu's letter (Polish, Croatian...), Alt+P opens that menu instead, as Windows' menus do.
+
+## Quick Look
+
+On a Mac, select a finished download and press **Space** to see what is in it, as in Finder: the
+system's own Quick Look panel opens with the picture, PDF, text, video or anything else macOS has a
+preview for. Nothing is opened in another program or changed. **Space** again or **Esc** closes the
+panel, and you are back on the same row of the list.
+
+While the panel is open, **Up** and **Down** go on to the next download and the panel shows its
+file. It closes when you reach something it can't show: a download still under way, a folder, or a
+file that was moved or deleted. Space does nothing on those, or with several downloads selected.
+While you type a name to jump to it, Space is part of the name.
+
+Files of a kind macOS has no preview for show their icon and details, as they do in Finder.
+Windows and Linux have no such panel of their own; the [preview pane](#the-preview-pane) is on
+every system.
 
 ## Progress on the taskbar and the dock
 
@@ -182,7 +200,7 @@ haven't finished stay behind.
 
 The right-click menu has everything you can do with a download: **Open**, **Open with...**, **Preview**, **Open folder**, **Move/Rename**, **Redownload**, **Resume Download**, **Stop Download**, **Refresh download address**, **Verify checksum...**, **Remove**, **Add to queue** and **Properties**.
 
-**Open folder** shows the file selected in your file manager. On Linux, if you chose another file manager for folders than the one your desktop asks to show a file (Nemo or Thunar on GNOME, Nautilus on KDE Plasma), MDM opens the folder in the one you chose, without the file selected: there is no way to ask for that which every file manager understands.
+**Open folder** shows the file selected in your file manager. On Windows, when the folder is already open in Explorer, that window comes to the front with the file selected; when it is only open in a tab behind another one, a new window opens. On Linux, if you chose another file manager for folders than the one your desktop asks to show a file (Nemo or Thunar on GNOME, Nautilus on KDE Plasma), MDM opens the folder in the one you chose, without the file selected: there is no way to ask for that which every file manager understands.
 
 ## Properties
 
@@ -263,6 +281,11 @@ and its tip (and a screen reader) says **File is missing**. A file only counts a
 its folder is still there: a download on an unplugged drive or a network share that is offline
 isn't greyed out, since its file may come back. MDM looks only at the rows you see, without
 holding up the window, and again each time you come back to the window.
+
+While the file is missing, what needs it is greyed in the right-click menu: **Open**, **Open
+with...**, **Move/Rename**, **Verify checksum...**, **Extract**, **Test archive** and the devices
+under **Send to**. Opening the menu looks for the file again, so they work as soon as it is back.
+**Open folder** still shows where the file was, and **Redownload** gets it again.
 
 **Delete Missing** takes these downloads off the list: on the toolbar next to **Delete
 Completed**, in the **Downloads** menu, in the list's right-click menu, and in the phone's ⋮
@@ -353,8 +376,8 @@ computer has the faster connection.
 
 Request headers and cookies hold your sign-ins on the site, so they stay out of the file unless
 you tick **Include request headers and cookies** in the export window (a sign-in written in an
-address, `user:password@host`, stays out too unless you tick it). A "Use authorization" password
-never goes in the file. Without the cookies, a site that needs you signed in may refuse the
+address, `user:password@host`, stays out too unless you tick it). A "Use authorization" password and the
+key of an itch.io purchase never go in the file. Without the cookies, a site that needs you signed in may refuse the
 download on the other computer: download it once from the browser there, or tick the box.
 
 If the file changed on the server since you exported it (a new version under the same address),

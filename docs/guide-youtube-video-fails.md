@@ -11,6 +11,7 @@ Point at the download's **Status** in the list, or open its progress window: it 
 | The message says | What to do |
 |---|---|
 | *Unable to extract*, *HTTP Error 403*, *Requested format is not available* | Update yt-dlp (step 2). |
+| **YouTube didn't give this video**, with yt-dlp's words after it | Update yt-dlp (step 2), then look it up again with your VPN off. For *Requested format is not available*, passing your sign-in on (step 4) can help too. |
 | *YouTube needs a JavaScript runtime to list its video qualities* | Install Node.js (step 3). |
 | **This video needs you to be signed in**, or YouTube's *Sign in to confirm you're not a bot* | Pass your sign-in on (step 4). |
 | **No video this can download on that page** | Check that the address is the video's own page, not a channel or a search. |

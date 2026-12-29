@@ -69,9 +69,16 @@ type S = axum::extract::State<Arc<State>>;
 pub(crate) fn router(state: Arc<State>) -> Router {
     Router::new()
         .route("/jsonrpc", any(jsonrpc))
-        .fallback(|| async { StatusCode::NOT_FOUND })
+        .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
+}
+
+/// A path that isn't `/jsonrpc` (a program's settings name another).
+async fn not_found(s: S) -> StatusCode {
+    s.inner
+        .log_refused("a request (404): the path is not /jsonrpc");
+    StatusCode::NOT_FOUND
 }
 
 /// Who sends a request, by what the browser says (programs say nothing).
@@ -157,8 +164,9 @@ pub(crate) fn body_limit(ip: IpAddr) -> usize {
     }
 }
 
-/// JSON-RPC's error answer, for a request refused before it was read.
-fn refused(status: StatusCode, message: &str) -> Response {
+/// JSON-RPC's error answer, for a request refused before it was read; the log says so.
+fn refused(inner: &Inner, status: StatusCode, message: &'static str) -> Response {
+    inner.log_refused(format_args!("a request ({}): {message}", status.as_u16()));
     let body = serde_json::json!({
         "id": null, "jsonrpc": "2.0", "error": { "code": 1, "message": message },
     });
@@ -174,7 +182,7 @@ fn refused(status: StatusCode, message: &str) -> Response {
 async fn guard(s: S, req: Request, next: Next) -> Response {
     // A connection opened before the server was turned off, moved or given a new secret.
     if s.inner.state.lock().unwrap().generation != s.generation {
-        return refused(StatusCode::SERVICE_UNAVAILABLE, "stopped");
+        return refused(&s.inner, StatusCode::SERVICE_UNAVAILABLE, "stopped");
     }
     let host = req
         .headers()
@@ -184,11 +192,12 @@ async fn guard(s: S, req: Request, next: Next) -> Response {
         .to_owned();
     // DNS rebinding: a web page's own name pointed at this computer.
     if !mdm_remote::addrs::host_allowed(mdm_remote::addrs::host_of(&host), &s.hosts) {
-        return refused(StatusCode::MISDIRECTED_REQUEST, "unknown host");
+        return refused(&s.inner, StatusCode::MISDIRECTED_REQUEST, "unknown host");
     }
     let from = Caller::of(req.headers(), &host);
     if matches!(from, Caller::Page(_)) && !s.pages {
         return refused(
+            &s.inner,
             StatusCode::FORBIDDEN,
             "web pages may not call MDM (Options → Remote → aria2 RPC)",
         );
@@ -267,12 +276,20 @@ async fn jsonrpc(s: S, ConnectInfo(Peer(peer)): ConnectInfo<Peer>, req: Request)
             let (mut parts, _) = req.into_parts();
             let ws = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
                 Ok(ws) => ws,
-                Err(e) => return e.into_response(),
+                Err(e) => {
+                    s.inner
+                        .log_refused("a WebSocket: its request can't be read");
+                    return e.into_response();
+                }
             };
             // Its place among the open WebSockets, taken now: let go when it closes, or when
             // the upgrade doesn't happen.
             let Some(slot) = Slot::take(&s.inner) else {
-                return refused(StatusCode::TOO_MANY_REQUESTS, "too many WebSockets");
+                return refused(
+                    &s.inner,
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "too many WebSockets",
+                );
             };
             let s = s.0.clone();
             ws.max_message_size(MAX_MESSAGE)
@@ -283,14 +300,14 @@ async fn jsonrpc(s: S, ConnectInfo(Peer(peer)): ConnectInfo<Peer>, req: Request)
         Method::GET => {
             let q = Query::<GetQuery>::try_from_uri(req.uri());
             let Ok(Query(q)) = q else {
-                return refused(StatusCode::BAD_REQUEST, "bad query");
+                return refused(&s.inner, StatusCode::BAD_REQUEST, "bad query");
             };
             // JSONP would let any page read an answer through a script tag.
             if q.jsoncallback.is_some() {
-                return refused(StatusCode::BAD_REQUEST, "JSONP isn't answered");
+                return refused(&s.inner, StatusCode::BAD_REQUEST, "JSONP isn't answered");
             }
             let Some(turn) = turn(&s.inner).await else {
-                return refused(StatusCode::SERVICE_UNAVAILABLE, "busy: try again");
+                return refused(&s.inner, StatusCode::SERVICE_UNAVAILABLE, "busy: try again");
             };
             let (answer, _) = run(s.0.clone(), who, move |c| {
                 c.handle_get(q.method.as_deref(), q.id.as_deref(), q.params.as_deref())
@@ -308,24 +325,27 @@ async fn jsonrpc(s: S, ConnectInfo(Peer(peer)): ConnectInfo<Peer>, req: Request)
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.trim().parse::<u64>().ok());
             if declared.is_some_and(|n| n > limit as u64) {
-                return refused(StatusCode::PAYLOAD_TOO_LARGE, "too large");
+                return refused(&s.inner, StatusCode::PAYLOAD_TOO_LARGE, "too large");
             }
             // A few bodies read and handled at once; the others wait their turn.
             let Some(turn) = turn(&s.inner).await else {
-                return refused(StatusCode::SERVICE_UNAVAILABLE, "busy: try again");
+                return refused(&s.inner, StatusCode::SERVICE_UNAVAILABLE, "busy: try again");
             };
             let read =
                 tokio::time::timeout(READ_WAIT, axum::body::to_bytes(req.into_body(), limit)).await;
             let body = match read {
                 Ok(Ok(b)) => b,
-                Ok(Err(_)) => return refused(StatusCode::PAYLOAD_TOO_LARGE, "too large"),
-                Err(_) => return refused(StatusCode::REQUEST_TIMEOUT, "too slow"),
+                Ok(Err(_)) => return refused(&s.inner, StatusCode::PAYLOAD_TOO_LARGE, "too large"),
+                Err(_) => return refused(&s.inner, StatusCode::REQUEST_TIMEOUT, "too slow"),
             };
             let (answer, _) = run(s.0.clone(), who, move |c| c.handle(&body)).await;
             drop(turn);
             json(answer)
         }
-        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+        _ => {
+            s.inner.log_refused("a request (405): neither POST nor GET");
+            StatusCode::METHOD_NOT_ALLOWED.into_response()
+        }
     }
 }
 
@@ -355,6 +375,9 @@ where
         let info = s.inner.info.lock().unwrap().clone();
         let calls = Calls::new(s.inner.backend.as_ref(), &auth, &info, who.local);
         let answer = f(&calls);
+        for r in calls.refusals() {
+            s.inner.log_refused(r);
+        }
         if auth.wrong.get() && !paced {
             s.inner.pace(who.key);
         }
@@ -442,7 +465,10 @@ async fn socket_loop(socket: WebSocket, s: Arc<State>, who: Who, _slot: Slot) {
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => break,
             },
-            _ = &mut deadline, if !authed => break,
+            _ = &mut deadline, if !authed => {
+                s.inner.log_refused("a WebSocket: no call with the secret in time");
+                break;
+            }
             _ = check.tick() => {
                 if !current() {
                     break;

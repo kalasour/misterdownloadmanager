@@ -26,7 +26,9 @@ as yt-dlp's source puts them together (`extractor/youtube/_video.py`: YouTube's
 reason, then `_youtube_login_hint`; and `networking`'s `HTTPError`), for the same public video:
 
 - `bot-check.stderr`: YouTube's "Sign in to confirm you’re not a bot" (its curly apostrophe);
-- `api-403.stderr`: YouTube's player API refusing the look-up.
+- `api-403.stderr`: YouTube's player API refusing the look-up;
+- `page-reload.stderr`: YouTube's "The page needs to be reloaded.", its reason for the video as
+  yt-dlp passes it on, in the words of two reports (#2973, #3299).
 
 Run on 2026-11-20 with yt-dlp **2025.06.30** (its Windows folder build), a release old enough that
 YouTube no longer serves the players it asks as, for the same public video (#1544: what an

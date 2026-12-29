@@ -239,7 +239,7 @@ impl Grabber {
                     if !state.is_empty() {
                         parts.push(state);
                     }
-                    let name = crate::i18n::isolate(&l.shown_name());
+                    let name = crate::i18n::file_name(&l.shown_name());
                     let summary = parts.join(" · ");
                     let row = kit::Row::new(&name)
                         .summary(&summary)

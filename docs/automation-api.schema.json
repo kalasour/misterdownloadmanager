@@ -916,7 +916,7 @@
         },
         "show": {
           "default": null,
-          "description": "`/show <window>` (beyond IDM): the running app opens one of its windows by name, for\nscreenshots and scripted checks (tools/lab/docs-shots.ps1): `addurl`, `batch`, `find`,\n`scheduler`, `about`, `language`, `shortcuts`, `speedlimit`, `properties`, `delete`,\n`progress`, `existing-files`, `video-page`, `video-helpers`, `video-subs`,\n`torrent-settings`, `add-trackers`, `menu` (the first download's right-click menu),\n`options[:general|types|saveto|downloads|connection|proxy|logins|sounds|regional|panels]`.",
+          "description": "`/show <window>` (beyond IDM): the running app opens one of its windows by name, for\nscreenshots and scripted checks (tools/lab/docs-shots.ps1): `addurl`, `batch`, `find`,\n`scheduler`, `about`, `language`, `shortcuts`, `speedlimit`, `properties`, `delete`,\n`progress`, `existing-files`, `video-page`, `video-helpers`, `video-subs`,\n`torrent-settings[:general|sharing|connection|peers|trackers|own-trackers|banned]`,\n`add-trackers`, `menu` (the first download's right-click menu),\n`options[:general|types|saveto|downloads|connection|proxy|logins|sounds|regional|panels]`.",
           "type": [
             "string",
             "null"
@@ -983,7 +983,7 @@
         },
         "video_direct": {
           "default": false,
-          "description": "With `video_page`, from that button over a video that plays a plain file (no stream, no\npage to read): `video_page` is that file, downloaded as any file at once, with no window.",
+          "description": "With `video_page`, from that button over a video that plays a plain file (no stream, no\npage to read): `video_page` is that file, downloaded as any file, without the Download\nvideo window: through Download File Info when Options shows it (#3383), at once otherwise.",
           "type": "boolean"
         },
         "video_lookup": {
@@ -1351,6 +1351,10 @@
           },
           "type": "array"
         },
+        "thumb_only": {
+          "description": "`ready`: the page names a picture of the video, so the menu may offer \"Thumbnail only\"\n(#3524, [`crate::VideoPick::thumb_only`]). False from an app older than the field.",
+          "type": "boolean"
+        },
         "title": {
           "description": "`ready`: the video's title, the file's name: the page's when yt-dlp knows the video only\nby its address, as the Download video window names it ([`crate::Command::video_title`]).",
           "type": [
@@ -1423,6 +1427,10 @@
         },
         "subs_only": {
           "description": "The menu's \"Subtitles only\" (#2731): the video's subtitles alone, as the Download video\nwindow's choice saves them, instead of a quality; in `sub_lang` when one was picked, else\nthe language the window would pick. Sent only when the look-up's answer offered it\n([`api::VideoLookupAnswer::subs_only`]), with `choice` [`SUBS_ONLY_CHOICE`].",
+          "type": "boolean"
+        },
+        "thumb_only": {
+          "description": "The menu's \"Thumbnail only\" (#3524): the video's picture alone, saved as the Download video\nwindow's choice saves it, instead of a quality. Sent only when the look-up's answer offered\nit ([`api::VideoLookupAnswer::thumb_only`]), with `choice` [`THUMB_ONLY_CHOICE`].",
           "type": "boolean"
         },
         "token": {

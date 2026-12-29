@@ -128,6 +128,7 @@ fn start(
         &Default::default(),
         Some(mdm_tools::streams::Engine {
             handle: rt.handle().clone(),
+            named_over_https: false,
             opts,
         }),
     )

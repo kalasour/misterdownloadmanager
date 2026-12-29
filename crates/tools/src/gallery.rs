@@ -137,9 +137,7 @@ pub fn too_old(version: &str) -> bool {
 /// it). A chosen one too old for MDM ([`too_old`], chosen before #236 checked) is passed over;
 /// [`chosen_too_old`] names it, for the Helpers window to say so.
 pub fn installed(dir: &Path) -> Option<Installed> {
-    let own = chosen::chosen(dir, chosen::Helper::GalleryDl)
-        .filter(|mine| !too_old(&mine.version))
-        .or_else(|| own(dir));
+    let own = chosen::in_use(dir, chosen::Helper::GalleryDl).or_else(|| own(dir));
     // The system's only where MDM has no build of its own here (#2731).
     own.or_else(|| crate::system::without_own("gallery-dl", asset().is_some()))
 }
@@ -150,9 +148,7 @@ pub fn chosen_too_old(dir: &Path) -> Option<Installed> {
 }
 
 fn own(dir: &Path) -> Option<Installed> {
-    let text = std::fs::read(dir.join("gallery-dl").join("current.json")).ok()?;
-    let i: Installed = serde_json::from_slice(&text).ok()?;
-    i.exe.is_file().then_some(i)
+    crate::autoupdate::current_in(&dir.join("gallery-dl"))
 }
 
 #[derive(Deserialize)]
@@ -168,7 +164,8 @@ struct Asset {
 }
 
 /// Install the latest gallery-dl into `dir` unless the installed one is as new, downloaded with
-/// MDM's engine (`net`), counted into `progress`. The person's own copy is theirs to update. A
+/// MDM's engine (`net`), counted into `progress`. The person's own copy is theirs to update
+/// (one too old for MDM isn't used, so MDM's own comes). A
 /// system copy doesn't count as installed here: this is the way to MDM's own instead (Helpers,
 /// #571), which then wins ([`installed`]).
 pub async fn install_latest(
@@ -176,7 +173,7 @@ pub async fn install_latest(
     net: &mdm_engine::Options,
     progress: Option<&crate::update::Progress>,
 ) -> Result<Installed, Error> {
-    if let Some(mine) = chosen::chosen(dir, chosen::Helper::GalleryDl) {
+    if let Some(mine) = chosen::in_use(dir, chosen::Helper::GalleryDl) {
         return Ok(mine);
     }
     install_with(dir, net, progress, None).await?;
@@ -438,7 +435,7 @@ impl ByEngine<'_> {
             (reqwest::header::USER_AGENT, self.agent.as_str()),
             (reqwest::header::REFERER, self.url),
         ] {
-            if let Ok(v) = reqwest::header::HeaderValue::from_str(v) {
+            if let Ok(v) = mdm_engine::header_value(v) {
                 headers.insert(k, v);
             }
         }
@@ -460,6 +457,8 @@ impl ByEngine<'_> {
             pieces,
             crate::pieces::Target::Files(paths.clone()),
             headers,
+            // Its page named the files.
+            self.engine.over_https(self.url),
             self.engine.opts.clone(),
             current.limiter(),
             token.clone(),
@@ -526,8 +525,11 @@ impl Default for Progress {
             helper: None,
             merging: None,
             merge_failed: None,
+            no_picture: None,
+            ffmpeg: None,
             recorded: 0,
             recording: false,
+            starting: false,
         }
     }
 }

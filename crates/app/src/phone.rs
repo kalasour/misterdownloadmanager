@@ -78,6 +78,7 @@ pub(crate) fn zoomed<R>(
     let zoom = egui::emath::TSTransform::new(rect.min.to_vec2() * (1.0 - s), s);
     ui.ctx().set_transform_layer(layer, parent * zoom);
     ui.ctx().set_sublayer(ui.layer_id(), layer);
+    crate::phonekit::drawn_in(ui.ctx(), layer.id, ui.layer_id().id);
     let room = egui::Rect::from_min_size(rect.min, rect.size() / s);
     let mut inner = ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(room));
     inner.set_clip_rect(room);
@@ -141,6 +142,24 @@ pub(crate) fn sheet<R>(
     body: impl FnOnce(&mut Ui) -> R,
 ) -> (R, bool) {
     let _ = bg;
+    // Over what was open before it (Download complete, when another app hands over a download).
+    let front = crate::phonekit::in_front(ctx, id, crate::phonekit::Over::Page);
+    let out = sheet_shown(ctx, id, title, body);
+    // Back was this window's: its contents have read it (`winui::escape_pressed`, which leaves
+    // it), and it goes no further.
+    if front {
+        crate::phonekit::take_back(ctx);
+    }
+    out
+}
+
+/// [`sheet`]'s window, drawn.
+fn sheet_shown<R>(
+    ctx: &egui::Context,
+    id: egui::Id,
+    title: &str,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool) {
     // A desktop window's fixed layout: drawn larger by the font scale (`legacy_zoom`), in a
     // room as much smaller.
     let screen_room = ctx.content_rect();
@@ -476,6 +495,7 @@ pub(crate) fn fitted<R>(
     let to_screen = parent * fit;
     ui.ctx().set_transform_layer(layer, to_screen);
     ui.ctx().set_sublayer(ui.layer_id(), layer);
+    crate::phonekit::drawn_in(ui.ctx(), layer.id, ui.layer_id().id);
     let room = egui::Rect::from_min_size(view.min, view.size() / s);
     let mut inner = ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(room));
     inner.set_clip_rect(room);
@@ -885,6 +905,12 @@ pub(crate) fn set_tab(ctx: &egui::Context, tab: Tab) {
 }
 
 impl App {
+    /// Whether something is over the tabs and the page stack, which Back is for then: a desktop
+    /// window's page, one of the app's own windows, or a question, a sheet or a page of the kit.
+    fn phone_under(&self, ctx: &egui::Context) -> bool {
+        crate::crash::other_windows() || self.phone_modal() || crate::phonekit::covered(ctx)
+    }
+
     /// The main window in the phone's layout ([`active`]): the page the bottom bar has chosen,
     /// the bar, and a menu sheet over them when one is open.
     pub(super) fn paint_phone(&mut self, ui: &mut Ui) {
@@ -967,7 +993,7 @@ impl App {
         // page itself; a desktop window's page over everything takes its own Back (Esc).
         // (A window of the app's own over the pages, drawn after them, takes Back itself: the
         // delete sheet, a question; phonedl.rs.)
-        let legacy = crate::crash::other_windows() || self.phone_modal();
+        let legacy = self.phone_under(&ctx);
         if !legacy && !self.phone_pages.is_empty() && self.popup.is_none() {
             let back = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             if back {
@@ -1245,9 +1271,11 @@ impl App {
                         // A tap (or a long press) adds the row or takes it away.
                         self.selection
                             .apply(crate::selection::Pick::Toggle(i), &ids);
+                        self.recheck_chosen(None);
                     } else if held {
                         // A long press picks the row and starts selection mode.
                         self.selection.apply(crate::selection::Pick::Only(i), &ids);
+                        self.recheck_chosen(None);
                         picking = true;
                     } else {
                         // A tap opens it, as Android's lists do: a torrent its page of tabs, a
@@ -1298,6 +1326,7 @@ impl App {
                 if picking
                     && self.popup.is_none()
                     && !self.phone_modal()
+                    && !crate::phonekit::covered(&ctx)
                     && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
                 {
                     picking = false;
@@ -1558,11 +1587,13 @@ impl App {
         {
             // The picked downloads' other commands: a sheet of the phone's own (phonedl.rs).
             self.phone_pick_more = self.selection.ids().first().copied();
+            self.recheck_chosen(None);
         }
         // Back ends the search (a menu over it closes first), and the search ends with it.
         if searching
             && self.popup.is_none()
             && !self.phone_modal()
+            && !crate::phonekit::covered(&ctx)
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             searching = false;
@@ -2149,11 +2180,8 @@ impl App {
             // The figure and its unit from the reading's start, as the full card places them
             // (their galleys aren't laid out from the start, as `kit::layout`'s are).
             let x = kit::start_x(card_r, 16.0);
-            let (fx, ux) = if crate::i18n::rtl() {
-                (x - fig_w, x - fig_w - 6.0 - unit_g.size().x)
-            } else {
-                (x, x + fig_w + 6.0)
-            };
+            let (fx, ux) =
+                crate::direction::parts_at(x, fig_w, 6.0, unit_g.size().x, unit_g.text());
             ui.painter()
                 .galley(pos2(fx, cy - fh / 2.0), fig_g, t.on_surface);
             ui.painter().galley(
@@ -2210,14 +2238,8 @@ impl App {
         kit::draw_from_start(ui, cap_g, x, y);
         y += ch;
         let fh = fig_g.size().y;
-        let (fx, ux) = if crate::i18n::rtl() {
-            (
-                x - fig_g.size().x,
-                x - fig_g.size().x - 6.0 - unit_g.size().x,
-            )
-        } else {
-            (x, x + fig_g.size().x + 6.0)
-        };
+        let (fx, ux) =
+            crate::direction::parts_at(x, fig_g.size().x, 6.0, unit_g.size().x, unit_g.text());
         let uh = unit_g.size().y;
         ui.painter().galley(pos2(fx, y), fig_g, t.on_surface);
         ui.painter()
@@ -2557,29 +2579,10 @@ fn bar_title(ui: &Ui, top: egui::Rect, x: f32, title: &str, width: f32) {
     crate::phonekit::draw_from_start(ui, g, start, top.center().y - gh / 2.0);
 }
 
-/// MDM's icon at English `at` (mirrored in a right-to-left interface).
+/// MDM's icon at English `at` (mirrored in a right-to-left interface), from the picture made for
+/// the pixels it covers: 72 dp is 189 pixels at 420 dpi (#2481).
 pub(crate) fn logo(ui: &Ui, at: egui::Rect) {
-    let screen = winui::rect(at);
-    // The picture at least as large as the screen's pixels it covers: 72 dp is 189 pixels at
-    // 420 dpi, which the 48-pixel one blurred (#2481).
-    let px = screen.width().max(screen.height()) * ui.ctx().pixels_per_point();
-    let (uri, bytes): (&str, &'static [u8]) = if px > 128.0 {
-        (
-            "bytes://mdm-256.png",
-            include_bytes!("../assets/icons/app/mdm-256.png"),
-        )
-    } else if px > 64.0 {
-        (
-            "bytes://mdm-128.png",
-            include_bytes!("../assets/icons/app/mdm-128.png"),
-        )
-    } else {
-        (
-            "bytes://mdm-64.png",
-            include_bytes!("../assets/icons/app/mdm-64.png"),
-        )
-    };
-    egui::Image::from_bytes(uri, bytes).paint_at(ui, screen);
+    crate::logo::paint(ui, winui::rect(at));
 }
 
 /// A button's look ([`phone_button`]).
@@ -3224,6 +3227,7 @@ pub(crate) fn stage_of(it: &Item) -> Option<crate::phonekit::Stage> {
     match it.stage()? {
         model::Stage::InstallingTool => return Some(Stage::InstallingTools),
         model::Stage::GettingVideo => return Some(Stage::GettingVideo),
+        model::Stage::Starting => return Some(Stage::StartingVideo),
         model::Stage::Merging => return Some(Stage::Merging),
         model::Stage::Finishing => return Some(Stage::Finishing),
         model::Stage::Downloading => {}
@@ -3362,7 +3366,7 @@ impl PhoneRow {
             }
         }
         PhoneRow {
-            name: crate::i18n::isolate(&it.file_name),
+            name: crate::i18n::file_name(&it.file_name),
             tile,
             tile_ink,
             progress: (state != RowState::Done)
@@ -3884,7 +3888,7 @@ fn menu_sheet<C: Clone>(
                 menu_row(
                     ui,
                     at,
-                    &format!("‹  {}", menu_label(title)),
+                    &back_label(&menu_label(title)),
                     true,
                     false,
                     false,
@@ -3939,8 +3943,10 @@ fn menu_sheet<C: Clone>(
         && !scrim
             .interact_pointer_pos()
             .is_some_and(|p| sheet.contains(p));
-    // Back: out of the submenu, else the menu closes.
-    let back = live && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    // Back: out of the submenu, else the menu closes; what opened over the menu takes it first.
+    let back = live
+        && !crate::phonekit::covered(&ctx)
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     if back && path.len() > base {
         path.pop();
     } else if back || outside {
@@ -3964,6 +3970,22 @@ fn menu_sheet<C: Clone>(
 /// shortcut some labels carry ("Move/Rename (Ctrl-M)"): a phone has no keyboard for it.
 fn menu_label(label: &str) -> String {
     chrome::without_shortcut(&chrome::plain(crate::i18n::tc("menu", label)).0).to_owned()
+}
+
+/// The row back out of a submenu: its sign, then the submenu's `title`, from the layout's edge.
+/// With a title that reads against the layout, the sign still stands first at that edge and
+/// points out of the menu (both follow the line's direction, so the line is the layout's).
+fn back_label(title: &str) -> String {
+    let line = format!("‹  {}", crate::i18n::isolate(title));
+    if !crate::direction::turned(title) {
+        format!("‹  {title}")
+    } else if crate::direction::mirrored() {
+        // A right-to-left isolate, whole.
+        format!("\u{2067}{line}\u{2069}")
+    } else {
+        // A left-to-right one.
+        format!("\u{2066}{line}\u{2069}")
+    }
 }
 
 /// One row of [`menu_sheet`] at `at` (screen): its label, a check mark when checked, an arrow
@@ -4258,6 +4280,32 @@ mod tab_tests {
         }
         assert_eq!(Tab::named("nope"), None);
     }
+
+    /// The browser draws the bottom bar itself (BrowserActivity.kt, `navBar`): the same pages, in
+    /// the same order, each opening the app's page of that name (#2736: it had no Home).
+    #[test]
+    fn the_browsers_bottom_bar_has_the_apps_pages() {
+        let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../../android/app/src/main/java/com/misterdownloadmanager/android/BrowserActivity.kt",
+        ))
+        .unwrap();
+        let bar = source.split("val dests = listOf(").nth(1).unwrap();
+        let bar = bar.split("val railWidth").next().unwrap();
+        // `Triple(Glyph.Kind.HOME, tr("Home"), "home"),`, Browser's own with null.
+        let shown: Vec<(&str, Option<Tab>)> = bar
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("Triple("))
+            .map(|l| {
+                let mut quoted = l.split('"').skip(1).step_by(2);
+                (quoted.next().unwrap(), quoted.next().and_then(Tab::named))
+            })
+            .collect();
+        let pages: Vec<(&str, Option<Tab>)> = Tab::ALL
+            .iter()
+            .map(|t| (t.label(), (*t != Tab::Browser).then_some(*t)))
+            .collect();
+        assert_eq!(shown, pages);
+    }
 }
 
 #[cfg(test)]
@@ -4315,16 +4363,33 @@ mod icon_tests {
 }
 
 #[cfg(test)]
+mod back_label_tests {
+    use super::back_label;
+    use crate::direction::{Layout, Testing};
+
+    /// The way out of a submenu points out of it: its sign first at the layout's edge, whichever
+    /// way the submenu's name is written.
+    #[test]
+    fn the_way_back_follows_the_layout() {
+        let arabic = "\u{62A}\u{646}\u{632}\u{64A}\u{644}"; // data
+        let at = |text, layout, title: &str| {
+            let _t = Testing::new(text, layout);
+            back_label(title)
+        };
+        // As the language is written, nothing is added.
+        assert_eq!(at(false, Layout::Automatic, "View"), "‹  View");
+        assert_eq!(at(true, Layout::Automatic, arabic), format!("‹  {arabic}"));
+        // Against it, the line is the layout's: left to right, then right to left.
+        assert!(at(true, Layout::LeftToRight, arabic).starts_with("\u{2066}‹"));
+        assert!(at(false, Layout::RightToLeft, "View").starts_with("\u{2067}‹"));
+    }
+}
+
+#[cfg(test)]
 mod page_stack_tests {
     use super::*;
 
-    fn app() -> std::mem::ManuallyDrop<App> {
-        let rt = Box::leak(Box::new(
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap(),
-        ));
+    fn app() -> TestApp {
         let loaded = store::Loaded {
             next_id: 1,
             items: Vec::new(),
@@ -4332,14 +4397,7 @@ mod page_stack_tests {
             settings: Settings::default(),
             queues: Vec::new(),
         };
-        let (_, commands) = std::sync::mpsc::channel();
-        std::mem::ManuallyDrop::new(App::assemble(
-            &egui::Context::default(),
-            rt.handle().clone(),
-            commands,
-            loaded,
-            crate::Start::Shown,
-        ))
+        TestApp::new(TestRuntime::idle(), loaded, crate::Start::Shown)
     }
 
     const FULL: egui::Rect = egui::Rect {
@@ -4400,6 +4458,71 @@ mod page_stack_tests {
         // It goes out in the passes after, over what is under it.
         for _ in 0..3 {
             pass(&ctx, &mut app, vec![]);
+        }
+    }
+
+    /// A question that opens over the pages and an open menu (a shared link's "this video or the
+    /// playlist") takes Back: the pages and the menu leave it, and have it back once it closed.
+    #[test]
+    fn back_is_for_a_question_over_the_menu_and_the_pages() {
+        use crate::phonekit::{Dialog, DialogOut, dialog};
+        let ctx = egui::Context::default();
+        let app = app();
+        let entries = [MenuEntry::Item("Sort", 1u8, true, false)];
+        let mut question = Some(Dialog::choice(
+            "Download only this video?",
+            vec!["This video".into(), "The whole playlist".into()],
+            None,
+        ));
+        let mut menu = true;
+        // Back pressed or not; then: whether the pages are under something (None: as it opens or
+        // closes), the question is open, the menu is.
+        for (n, (back, under, asked, listed)) in [
+            (false, None, true, true),
+            (false, Some(true), true, true),
+            (true, Some(true), false, true),
+            (false, None, false, true),
+            (false, Some(false), false, true),
+            (true, Some(false), false, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let events = back
+                .then_some(egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .into_iter()
+                .collect();
+            let input = egui::RawInput {
+                screen_rect: Some(FULL),
+                events,
+                ..Default::default()
+            };
+            let mut was_under = false;
+            let mut out = ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                was_under = app.phone_under(&ctx);
+                if menu && !matches!(menu_sheet(ui, FULL, &entries, 1, 0.0), PopupResult::Open) {
+                    menu = false;
+                }
+                // Drawn after the pages, as the app does.
+                if let Some(d) = &mut question
+                    && dialog(&ctx, egui::Id::unique("test-question"), d) != DialogOut::Open
+                {
+                    question = None;
+                }
+            });
+            out.textures_delta.clear();
+            assert_eq!((question.is_some(), menu), (asked, listed), "pass {n}");
+            assert!(
+                under.is_none_or(|u| u == was_under),
+                "pass {n}: {was_under}"
+            );
         }
     }
 }

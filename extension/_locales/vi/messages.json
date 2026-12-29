@@ -51,10 +51,10 @@
     }
   },
   "status_paused": {
-    "message": "Đã tạm dừng: các bản tải xuống vẫn ở trong trình duyệt"
+    "message": "Đang tạm dừng, trình duyệt tự tải"
   },
   "status_site_paused": {
-    "message": "Đã tạm dừng trên trang này: các bản tải xuống của trang vẫn ở trong trình duyệt"
+    "message": "Đang tạm dừng trên trang này, trình duyệt tự tải"
   },
   "status_not_installed": {
     "message": "Mister Download Manager chưa được cài đặt hoặc tích hợp trình duyệt chưa được thiết lập"
@@ -75,7 +75,7 @@
     "message": "Cập nhật Mister Download Manager để sử dụng mọi tính năng mà tiện ích mở rộng này cung cấp"
   },
   "popup_take": {
-    "message": "Nhận tải xuống từ trình duyệt này"
+    "message": "Để MDM tải thay trình duyệt này"
   },
   "popup_proxy": {
     "message": "Gửi các bản tải xuống qua proxy hoặc tiện ích VPN của trình duyệt này"
@@ -87,7 +87,7 @@
     "message": "Mister Download Manager sau đó tải xuống qua cùng một proxy với trình duyệt này. Khi tắt tùy chọn này, tiện ích sẽ không đọc proxy của trình duyệt."
   },
   "popup_exclude_site": {
-    "message": "Không nhận tải xuống từ $site$ nữa",
+    "message": "Luôn để trình duyệt tải trên $site$",
     "placeholders": {
       "site": {
         "content": "$1",
@@ -96,7 +96,7 @@
     }
   },
   "popup_excluded": {
-    "message": "Tải xuống từ $site$ vẫn ở lại trình duyệt",
+    "message": "Trình duyệt tự tải trên $site$",
     "placeholders": {
       "site": {
         "content": "$1",
@@ -114,7 +114,7 @@
     }
   },
   "popup_site_pause_sub": {
-    "message": "Các bản tải xuống của trang này sẽ do trình duyệt xử lý cho đến khi bạn tắt tùy chọn này hoặc đóng trình duyệt"
+    "message": "Trình duyệt tự tải trên trang này đến khi bạn tắt mục này hoặc đóng trình duyệt"
   },
   "popup_open": {
     "message": "Mở Mister Download Manager"
@@ -150,7 +150,7 @@
     "message": "Thêm từ addons.mozilla.org"
   },
   "popup_declined": {
-    "message": "Để lại cho trình duyệt: $name$",
+    "message": "Trình duyệt tự tải: $name$",
     "placeholders": {
       "name": {
         "content": "$1",
@@ -159,7 +159,7 @@
     }
   },
   "popup_declined_unnamed": {
-    "message": "Bản tải xuống cuối cùng đã được để lại cho trình duyệt."
+    "message": "Lượt tải gần nhất do trình duyệt tự tải."
   },
   "declined_file_type": {
     "message": "Loại tệp không có trong Tùy chọn → Loại tệp."
@@ -186,10 +186,28 @@
     "message": "Tiện ích không được phép đọc trang web này (quyền truy cập trang web của trình duyệt)."
   },
   "popup_alt": {
-    "message": "Giữ phím Alt trong khi nhấp vào liên kết để trình duyệt tải xuống."
+    "message": "Giữ phím $key$ trong khi nhấp vào liên kết để trình duyệt tải xuống.",
+    "placeholders": {
+      "key": {
+        "content": "$1",
+        "example": "Alt"
+      }
+    }
+  },
+  "bypass_key_alt": {
+    "message": "Alt"
+  },
+  "bypass_key_ctrl": {
+    "message": "Ctrl"
+  },
+  "bypass_key_shift": {
+    "message": "Shift"
+  },
+  "bypass_key_delete": {
+    "message": "Del/Delete"
   },
   "popup_media": {
-    "message": "Nội dung đa phương tiện trên trang này"
+    "message": "Video và âm thanh trên trang này"
   },
   "popup_media_none": {
     "message": "Chưa tìm thấy video hoặc âm thanh nào trên trang này. Hãy phát rồi mở lại."
@@ -231,7 +249,7 @@
     "message": "Mister Download Manager cần yt-dlp cho video này"
   },
   "video_too_long": {
-    "message": "Việc tìm kiếm mất quá nhiều thời gian"
+    "message": "Tìm quá lâu, chưa có kết quả"
   },
   "video_busy": {
     "message": "Mister Download Manager đang bận với các video khác"
@@ -240,7 +258,7 @@
     "message": "Đã thêm vào hàng đợi"
   },
   "video_failed_lookup": {
-    "message": "Không thể tìm kiếm"
+    "message": "Không tìm được"
   },
   "video_tab_video": {
     "message": "Video"
@@ -303,7 +321,7 @@
     "message": "Tiện ích mở rộng trình duyệt"
   },
   "popup_media_title_name": {
-    "message": "Thêm tiêu đề trang vào trước tên tệp phương tiện"
+    "message": "Thêm tiêu đề trang vào đầu tên tệp video, âm thanh"
   },
   "popup_images": {
     "message": "Hình ảnh trên trang này"
@@ -324,7 +342,7 @@
     "message": "Chiều cao nhỏ nhất, tính bằng pixel"
   },
   "popup_images_types": {
-    "message": "Loại hình ảnh"
+    "message": "Loại ảnh"
   },
   "popup_images_other": {
     "message": "Khác"
@@ -370,7 +388,7 @@
     "message": "Mở bài đăng"
   },
   "video_drag_dots": {
-    "message": "Kéo các dấu chấm để di chuyển nó đến một góc khác hoặc ra ngoài video"
+    "message": "Kéo các dấu chấm để chuyển nút sang góc khác hoặc ra ngoài video"
   },
   "video_tip": {
     "message": "Tải xuống $what$",
@@ -382,7 +400,7 @@
     }
   },
   "video_tip_best": {
-    "message": "Tải xuống chất lượng tốt nhất"
+    "message": "Tải bản có chất lượng tốt nhất"
   },
   "video_sending": {
     "message": "Đang gửi đến MDM..."
@@ -417,11 +435,14 @@
   "video_subs_only": {
     "message": "Chỉ phụ đề"
   },
+  "video_thumb_only": {
+    "message": "Chỉ hình thu nhỏ"
+  },
   "video_failed": {
     "message": "Mister Download Manager chưa được cài đặt hoặc chưa khởi động"
   },
   "video_download_best": {
-    "message": "Tải xuống chất lượng tốt nhất"
+    "message": "Tải bản tốt nhất"
   },
   "video_original": {
     "message": "gốc"
@@ -472,7 +493,7 @@
     "message": "Đã kết nối"
   },
   "popup_conn_off": {
-    "message": "Không kết nối"
+    "message": "Chưa kết nối"
   },
   "popup_conn_paused": {
     "message": "Đã tạm dừng"
@@ -493,7 +514,7 @@
     "message": "Hủy"
   },
   "popup_page_none": {
-    "message": "Đây không phải là trang web: không có gì để làm ở đây."
+    "message": "Đây không phải trang web nên không có gì để tải."
   },
   "popup_exclude_by_rule": {
     "message": "Đã để trình duyệt xử lý theo quy tắc trong Tùy chọn"
@@ -520,7 +541,7 @@
     "message": "Xóa các mục đã hoàn tất"
   },
   "popup_dl_running_count": {
-    "message": "$count$ lượt tải xuống đang diễn ra",
+    "message": "Đang tải $count$ lượt",
     "placeholders": {
       "count": {
         "content": "$1",
@@ -627,7 +648,7 @@
     "message": "Hiển thị tất cả các bản tải xuống"
   },
   "popup_list_off": {
-    "message": "Mister Download Manager không chạy"
+    "message": "Mister Download Manager chưa chạy"
   },
   "popup_list_off_text": {
     "message": "Hãy khởi động để xem các bản tải xuống của bạn tại đây."
@@ -825,13 +846,13 @@
     "message": "Hãy tạm dừng trước."
   },
   "popup_act_cant": {
-    "message": "Không thể thực hiện điều đó với bản tải xuống này ngay bây giờ."
+    "message": "Hiện chưa làm được việc này với lượt tải này."
   },
   "popup_act_unsupported": {
     "message": "Hệ thống này không thể làm điều đó."
   },
   "popup_act_off": {
-    "message": "Mister Download Manager không chạy."
+    "message": "Mister Download Manager chưa chạy."
   },
   "popup_act_busy": {
     "message": "Mister Download Manager không phản hồi kịp thời. Thử lại."
@@ -946,7 +967,7 @@
     }
   },
   "status_links_none": {
-    "message": "Không có liên kết có thể bắt được ($left$ đã bỏ qua)",
+    "message": "Không có liên kết nào tải được (bỏ qua $left$)",
     "placeholders": {
       "left": {
         "content": "$1",

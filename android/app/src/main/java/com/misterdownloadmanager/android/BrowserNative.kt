@@ -25,11 +25,20 @@ object BrowserNative {
     /** A video page (JSON) to MDM's Download video window: null when it went, else why not. */
     external fun nativeVideo(json: String): String?
 
+    /**
+     * A page's Click'n'Load post, from the `origin` WebView names: what the browser does next (a
+     * JSON object: `reply` for the page, `show` MDM in front, `say` a message, `offer` Show in it).
+     */
+    external fun nativeClickNLoad(path: String, body: String, origin: String, private: Int): String
+
+    /** MDM comes in front for the links waiting (the message's Show). */
+    external fun nativeClickNLoadShown()
+
     /** A page's address to MDM's Add link. */
     external fun nativeAddLink(url: String)
 
     /** MDM's page 
-ame (downloads, queues, settings) shown when MDM's screen comes to the front. */
+ame (downloads, home, queues, settings) shown when MDM's screen comes to the front. */
     external fun nativeShowTab(name: String)
 
     /** A block list downloaded with MDM's engine into `path`: null when there, else why not. */

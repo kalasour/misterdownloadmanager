@@ -69,6 +69,7 @@ fn download(exe: &std::path::Path, url: &str, browser: &FromBrowser) -> (State, 
     let rt = tokio::runtime::Runtime::new().unwrap();
     let engine = mdm_tools::streams::Engine {
         handle: rt.handle().clone(),
+        named_over_https: false,
         opts: Default::default(),
     };
     let job = VideoJob::start(

@@ -20,6 +20,7 @@ struct Seen {
     range: Option<String>,
     authorization: Option<String>,
     cookie: Option<String>,
+    referer: Option<String>,
 }
 
 /// What the server answers: status, headers, body.
@@ -120,6 +121,7 @@ async fn serve(
         range: header("range"),
         authorization: header("authorization"),
         cookie: header("cookie"),
+        referer: header("referer"),
     };
     seen.lock().unwrap().push(req.clone());
     let (status, headers, data) = handler(&req);
@@ -435,6 +437,153 @@ async fn a_form_fallback_does_not_send_credentials_to_another_origin() {
     assert_eq!(sent[0].cookie, None);
     assert_eq!(sent[0].content_type, None);
     assert!(sent[0].body.is_empty());
+}
+
+/// A form refused the second time, its file on another host that lets only its site's Referer
+/// through as browsers send it (the origin alone): `files.test`, answered on 127.0.0.1. The
+/// form's server, the file's, and the request and options the browser hands over.
+async fn a_form_with_its_file_elsewhere(
+    all: &[u8],
+    dest: Destination,
+) -> (Server, Server, Request, Options) {
+    let site = Server::start(|_| (403, vec![], vec![])).await;
+    let (file_data, only) = (all.to_vec(), format!("{}/", site.base));
+    let files = Server::start(move |r| match r.referer.as_deref() == Some(only.as_str()) {
+        true => file(r, &file_data, true),
+        false => (403, vec![], vec![]),
+    })
+    .await;
+    let mut headers = form_headers();
+    let page = format!("{}/f/7?step=2", site.base);
+    headers.insert("referer", page.parse().unwrap());
+    let mut browser_final = files.url("/report.pdf");
+    browser_final.set_host(Some("files.test")).unwrap();
+    let opts = Options {
+        browser_final: Some(browser_final),
+        expected_type: Some("application/pdf".into()),
+        hosts: vec![("files.test".into(), vec!["127.0.0.1".parse().unwrap()])],
+        ..post_opts()
+    };
+    let url = site.url("/submit");
+    (site, files, Request { url, headers, dest }, opts)
+}
+
+fn referers(s: &Server) -> Vec<Option<String>> {
+    s.seen().into_iter().map(|r| r.referer).collect()
+}
+
+/// #3298: where the browser's download ended is asked with the Referer the browser sent there,
+/// not the form page's whole address; by the download and by the look before it.
+#[tokio::test]
+async fn a_forms_final_address_gets_the_referer_a_browser_sends() {
+    let all = data(2 << 20);
+    let dir = tempfile::tempdir().unwrap();
+    let dest = Destination::File(dir.path().join("report.pdf"));
+    let (site, files, req, opts) = a_form_with_its_file_elsewhere(&all, dest).await;
+    let looked = mdm_engine::probe(req.url.clone(), req.headers.clone(), &opts).await;
+    assert!(
+        looked.is_ok(),
+        "{looked:?}: asked with {:?}",
+        referers(&files)
+    );
+    let out = Download::start(req, opts).wait().await;
+    let asked = referers(&files);
+    let out = out.unwrap_or_else(|e| panic!("{e}: asked with {asked:?}"));
+    assert_eq!(std::fs::read(out.path).unwrap(), all);
+    let origin = format!("{}/", site.base);
+    assert!(
+        asked.iter().all(|r| r.as_deref() == Some(&origin)),
+        "{asked:?}"
+    );
+}
+
+/// Stops `dl` once a megabyte of its file is in.
+async fn stop_part_way(dl: Download, asked: &Server) {
+    let stop = async {
+        while dl.snapshot().downloaded < 1 << 20 {
+            // sleep-ok: a poll interval
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), stop)
+        .await
+        .unwrap_or_else(|_| panic!("no data: asked with {:?}", referers(asked)));
+    dl.cancel();
+    assert!(matches!(dl.wait().await, Err(mdm_engine::Error::Cancelled)));
+}
+
+/// A link that led to the file by itself, though the browser's own address was known too: stopped,
+/// and resumed once the link is spent, the file's host gets the Referer it got before.
+#[tokio::test]
+async fn a_resumed_link_that_led_there_keeps_its_referer() {
+    let all = data(16 << 20);
+    let file_data = all.clone();
+    let files = Server::start(move |r| file(r, &file_data, true)).await;
+    let mut end = files.url("/a.zip");
+    end.set_host(Some("files.test")).unwrap();
+    let (to, spent) = (end.to_string(), AtomicUsize::new(0));
+    let site = Server::start(move |_| match spent.fetch_add(1, Ordering::SeqCst) {
+        0 => (302, vec![("Location".into(), to.clone())], vec![]),
+        _ => (403, vec![], vec![]),
+    })
+    .await;
+    let mut browser_final = files.url("/browser.zip");
+    browser_final.set_host(Some("files.test")).unwrap();
+    let opts = Options {
+        browser_final: Some(browser_final),
+        hosts: vec![("files.test".into(), vec!["127.0.0.1".parse().unwrap()])],
+        retry_delay: Duration::from_millis(50),
+        ..Options::default()
+    };
+    let page = format!("{}/f/7?step=2", site.base);
+    let mut headers = HeaderMap::new();
+    headers.insert("referer", page.parse().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.zip");
+    let req = Request {
+        url: site.url("/d/7"),
+        headers: headers.clone(),
+        dest: Destination::File(path.clone()),
+    };
+    stop_part_way(Download::start(req, opts.clone()), &files).await;
+    let before = files.seen().len();
+    let state = mdm_engine::state::state_path(&path);
+    let out = Download::resume(state, headers, opts).unwrap().wait().await;
+    assert_eq!(std::fs::read(out.unwrap().path).unwrap(), all);
+    let asked = referers(&files);
+    assert!(asked.len() > before);
+    assert!(
+        asked.iter().all(|r| r.as_deref() == Some(page.as_str())),
+        "{asked:?}"
+    );
+}
+
+/// The same after a stop and a restart: the resumed download asks the file's host as it did
+/// before, though nobody tells it the browser's address again.
+#[tokio::test]
+async fn a_resumed_form_keeps_the_referer_a_browser_sends() {
+    let all = data(16 << 20);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("report.pdf");
+    let (site, files, req, opts) =
+        a_form_with_its_file_elsewhere(&all, Destination::File(path.clone())).await;
+    let headers = req.headers.clone();
+    stop_part_way(Download::start(req, opts.clone()), &files).await;
+    let before = files.seen().len();
+    let state = mdm_engine::state::state_path(&path);
+    let opts = Options {
+        browser_final: None,
+        ..opts
+    };
+    let out = Download::resume(state, headers, opts).unwrap().wait().await;
+    let asked = referers(&files).split_off(before);
+    let out = out.unwrap_or_else(|e| panic!("{e}: asked with {asked:?}"));
+    assert_eq!(std::fs::read(out.path).unwrap(), all);
+    let origin = format!("{}/", site.base);
+    assert!(
+        !asked.is_empty() && asked.iter().all(|r| r.as_deref() == Some(&origin)),
+        "{asked:?}"
+    );
 }
 
 #[tokio::test]

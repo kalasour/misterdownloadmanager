@@ -42,6 +42,10 @@ In Arabic, Hebrew, Persian, Urdu and Uyghur the whole window is mirrored, the wa
 it for these languages. File names, addresses and folder paths keep their own direction inside
 translated sentences, so they stay readable. MDM uses the system's own fonts for every script.
 
+The version after 0.6.1 lets you choose the side yourself: **View → Layout direction** keeps the
+window left to right in Arabic or Persian, or right to left in any language, at once. The text
+keeps its own direction either way.
+
 ## Honest about the translations
 
 Most translations were written by machine and are waiting for a native speaker to check them, so

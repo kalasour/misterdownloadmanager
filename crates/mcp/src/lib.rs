@@ -85,7 +85,8 @@ pub struct AddArgs {
     /// that require authentication.
     #[serde(default, alias = "cookies")]
     pub cookie: Option<String>,
-    /// true: do not save the download to the app's history or saved list.
+    /// true: mark it as a private window's download, kept apart from normal windows' downloads
+    /// and saved in the list unless Options' "Keep private-window downloads in the list" is off.
     #[serde(default)]
     pub private: bool,
     /// true: only add it to the download queue, without starting it now.

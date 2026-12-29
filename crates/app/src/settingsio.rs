@@ -120,6 +120,10 @@ pub const LEFT_OUT: &[(&str, Left)] = &[
 pub const NOT_SECRET: &[(&str, &str)] = &[
     ("show_hide_hotkey", "a keyboard shortcut"),
     (
+        "capture_bypass_key",
+        "the keyboard key held while clicking a link to leave it to the browser",
+    ),
+    (
         "video_cookies",
         "the name of the browser yt-dlp reads cookies from",
     ),
@@ -498,6 +502,9 @@ pub enum Note {
         missing: Vec<String>,
         network: Vec<String>,
     },
+    /// Site rules (their sites) the text has with the box `requestedit::HTTP_TOO` ticked, brought
+    /// in without it: this computer's own sign-in, which the text doesn't have, stays in them.
+    BoxOff(Vec<String>),
     /// A key this version doesn't know (a newer MDM's): kept for when MDM is updated.
     Kept,
     /// A value this version can't read: left as it is, not applied.
@@ -800,6 +807,8 @@ pub enum Risk {
     Sites,
     /// Whether MDM asks before a download starts.
     Asks,
+    /// Files of the person's that MDM renames or bins by itself.
+    Files,
 }
 
 impl Risk {
@@ -820,6 +829,8 @@ impl Risk {
             Risk::Sites => crate::i18n::t("Which sites may send links to MDM"),
             // i18n: Import settings: what a changed setting does (the start download dialog)
             Risk::Asks => crate::i18n::t("Whether MDM asks before a download starts"),
+            // i18n: Import settings: what a changed setting does (the watched folder's .torrent files, once added)
+            Risk::Files => crate::i18n::t("Whether MDM renames or bins your files"),
         }
     }
 }
@@ -852,6 +863,8 @@ const RISKY: &[(&str, Risk)] = &[
     ("torrent_blocklist", Risk::Connections),
     ("torrent_watch_dir", Risk::Folders),
     ("torrent_watch_quiet", Risk::Asks),
+    ("torrent_watch_save", Risk::Folders),
+    ("torrent_watch_after", Risk::Files),
     ("torrent_public_trackers_url", Risk::Connections),
     ("video_cookies", Risk::Cookies),
     ("video_cookies_profile", Risk::Cookies),
@@ -894,9 +907,12 @@ impl Change {
         }
     }
 
-    /// Whether its note warns (a path that isn't here or wasn't looked at, a value not read).
+    /// Whether its note warns (a path that isn't here or wasn't looked at, a rule's box left off, a value not read).
     pub fn warns(&self) -> bool {
-        matches!(self.note, Note::Paths { .. } | Note::NotRead)
+        matches!(
+            self.note,
+            Note::Paths { .. } | Note::BoxOff(_) | Note::NotRead
+        )
     }
 
     /// Whether Apply could make it: not a value this version can't read.
@@ -1165,9 +1181,11 @@ pub fn review(current: &Settings, incoming: &Incoming, here: &Here) -> Review {
             // is left out alone, not the whole import.
             let mut trial = made.clone();
             trial.insert(key.clone(), new.clone());
-            if key == "site_rules" {
-                keep_rule_secrets(&mut trial, &full);
-            }
+            let box_off = if key == "site_rules" {
+                keep_rule_secrets(&mut trial, &full)
+            } else {
+                Vec::new()
+            };
             match serde_json::from_value::<Settings>(Value::Object(trial.clone())) {
                 Ok(s) => {
                     // As this version reads it (a value it takes in another form compares in
@@ -1185,7 +1203,9 @@ pub fn review(current: &Settings, incoming: &Incoming, here: &Here) -> Review {
                     }
                     made = trial;
                     let (missing, network) = missing(key, &read_back, here);
-                    let note = if missing.is_empty() && network.is_empty() {
+                    let note = if !box_off.is_empty() {
+                        Note::BoxOff(box_off)
+                    } else if missing.is_empty() && network.is_empty() {
                         Note::None
                     } else {
                         Note::Paths { missing, network }
@@ -1235,8 +1255,11 @@ pub fn review(current: &Settings, incoming: &Incoming, here: &Here) -> Review {
 }
 
 /// The site rules in `made` keep what this computer has for the same rule (site, proxy and
-/// user) that a text never carries: its proxy password, its sign-in headers.
-fn keep_rule_secrets(made: &mut Map<String, Value>, full: &Map<String, Value>) {
+/// user) that a text never carries: its proxy password, its sign-in headers. Where those go stays
+/// this computer's choice too: a text can't tick the rule's box for http addresses. The sites of
+/// the rules it was left off in are returned, for the review to say so.
+fn keep_rule_secrets(made: &mut Map<String, Value>, full: &Map<String, Value>) -> Vec<String> {
+    let mut box_off = Vec::new();
     let ours: Vec<&Map<String, Value>> = full
         .get("site_rules")
         .and_then(Value::as_array)
@@ -1273,6 +1296,12 @@ fn keep_rule_secrets(made: &mut Map<String, Value>, full: &Map<String, Value>) {
             if kept.is_empty() {
                 continue;
             }
+            let ticked =
+                |r: &Map<String, Value>| r.get("http_too").and_then(Value::as_bool) == Some(true);
+            if ticked(rule) && !ticked(mine) {
+                rule.remove("http_too");
+                box_off.extend(rule.get("site").and_then(Value::as_str).map(str::to_owned));
+            }
             let headers = rule
                 .entry("headers")
                 .or_insert_with(|| Value::Array(Vec::new()));
@@ -1285,6 +1314,7 @@ fn keep_rule_secrets(made: &mut Map<String, Value>, full: &Map<String, Value>) {
             }
         }
     }
+    box_off
 }
 
 /// The longest value text shown in the review (the whole on hover).
@@ -1325,6 +1355,22 @@ pub fn note_text(note: &Note) -> String {
             }
             parts.join(" · ")
         }
+        Note::BoxOff(sites) => sites
+            .iter()
+            .map(|site| {
+                crate::i18n::fmt(
+                    // i18n: Import settings: a site rule ({site}) of the file has the check box {box} ticked; this computer's rule for the site has a sign-in the file doesn't, so the box is left unticked. {box}: the check box's own text, as in the Site rule window
+                    crate::i18n::t(
+                        "{site}: this computer's own sign-in is kept, so \"{box}\" stays off",
+                    ),
+                    &[
+                        ("site", &crate::i18n::ltr(site)),
+                        ("box", crate::i18n::t(crate::requestedit::HTTP_TOO)),
+                    ],
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" · "),
         // i18n: Import settings: a setting from a newer version of MDM that this version doesn't know; it is kept, and used once MDM is updated
         Note::Kept => crate::i18n::t("From a newer version: kept for later").to_owned(),
         // i18n: Import settings: a setting whose new value this version can't read; the setting stays as it is
@@ -1763,6 +1809,44 @@ mod tests {
         );
     }
 
+    /// A text can't tick a site rule's box for http addresses where this computer's own sign-in
+    /// is kept in the rule, and the review says so; ticked here already, or with no sign-in here,
+    /// it comes in as the text has it.
+    #[test]
+    fn an_import_never_ticks_the_http_box_for_a_sign_in_of_this_computer() {
+        let rule = |http_too: bool, headers: &[(&str, &str)]| mdm_ipc::siterules::SiteRule {
+            site: "files.test".into(),
+            http_too,
+            headers: headers
+                .iter()
+                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+                .collect(),
+            ..Default::default()
+        };
+        let with = |rule| Settings {
+            site_rules: vec![rule],
+            ..Default::default()
+        };
+        let text = export(&with(rule(true, &[("X-Other", "1")])));
+        let mine: &[(&str, &str)] = &[("Cookie", "k=mine")];
+        for (here, on, said) in [
+            (rule(false, mine), false, true),
+            (rule(true, mine), true, false),
+            (rule(false, &[("X-Own", "1")]), true, false),
+        ] {
+            let r = import(&with(here.clone()), &text);
+            assert_eq!(r.settings.site_rules[0].http_too, on, "{here:?}");
+            let change = r.changes.iter().find(|c| c.key == "site_rules").unwrap();
+            assert_eq!(
+                change.note == Note::BoxOff(vec!["files.test".into()]),
+                said,
+                "{change:?}"
+            );
+            assert_eq!(change.warns(), said);
+            assert_eq!(change.note().contains("files.test"), said);
+        }
+    }
+
     /// Settings with every list filled and every Option set, a secret in each place one could
     /// hide: a new list setting fails `a_secret_like_setting_is_never_exported` until it is
     /// given an entry here.
@@ -1785,6 +1869,7 @@ mod tests {
             browsers: vec![("Brave".into(), true)],
             excluded_addresses: vec!["https://a.test/x".into()],
             category_dirs: vec![("Music".into(), "/m".into())],
+            category_change_folder: vec![("Music".into(), false)],
             url_history: vec!["https://a.test/S3CRET-history".into()],
             folder_history: vec!["/f".into()],
             conn_exceptions: vec![("a.test".into(), 2)],
@@ -1806,6 +1891,10 @@ mod tests {
                 bounded: false,
             }],
             start_checks_off: vec!["helpers".into()],
+            toolbar: crate::toolbar::Layout {
+                buttons: vec![("resume".into(), true), ("stop".into(), false)],
+                ..Default::default()
+            },
             moved_places: vec![mdm_ipc::writable::Moved {
                 what: "helpers".into(),
                 original: "/data/tools".into(),

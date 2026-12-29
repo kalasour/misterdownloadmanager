@@ -18,7 +18,9 @@
 //!
 //! Request headers and cookies hold sign-ins: they are in it (`private`) only when the person
 //! ticks it in the export window, which says so; without it, a sign-in in an address is taken
-//! out too. A "Use authorization" password is never written anywhere (memory only, model.rs).
+//! out too. The key of a purchase in the page's address never goes along, ticked or not
+//! ([`drop_page_keys`]). A "Use authorization" password is never written anywhere (memory only,
+//! model.rs).
 //!
 //! Imported, the file is untrusted ([`read`]): its sizes are capped, nothing in it names a place
 //! on this computer (the file's name must be a plain name, and the person picks the folder), its
@@ -288,6 +290,7 @@ fn manifest(src: &Source, state: &ResumeState, private: bool) -> Result<Vec<u8>,
         private: (private && !src.private.is_empty()).then(|| src.private.clone()),
     };
     let mut v = serde_json::to_value(&m).map_err(|e| Refused::Io(e.to_string()))?;
+    drop_page_keys(&mut v);
     if !private && let Some(o) = v.as_object_mut() {
         o.remove("private");
         // `https://me:pw@host/...` in its address, the referrer or the page.
@@ -296,6 +299,22 @@ fn manifest(src: &Source, state: &ResumeState, private: bool) -> Result<Vec<u8>,
         }
     }
     serde_json::to_vec_pretty(&v).map_err(|e| Refused::Io(e.to_string()))
+}
+
+/// Every page's address in `v` without the key that is its owner's alone (a purchase's download
+/// page, #2730): a package is made to be handed on. Whoever goes on with it asks with their own.
+fn drop_page_keys(v: &mut Value) {
+    match v {
+        Value::String(s) => {
+            let page = url::Url::parse(s).ok();
+            if let Some(clean) = page.and_then(|u| mdm_engine::sites::page_without_key(&u)) {
+                *s = clean.into();
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(drop_page_keys),
+        Value::Object(o) => o.values_mut().for_each(drop_page_keys),
+        _ => {}
+    }
 }
 
 /// Progress of a copy beside the window: bytes done, and a stop asked.
@@ -361,7 +380,7 @@ pub fn export(src: &Source, private: bool, to: &Path, copying: &Copying) -> Resu
         let file = out
             .into_inner()
             .map_err(|e| Refused::Io(e.error().to_string()))?;
-        file.sync_all()?;
+        mdm_engine::disk::flush(&file)?;
         Ok(total)
     })();
     match written {
@@ -549,7 +568,7 @@ pub fn take(inc: &Incoming, folder: &Path, copying: &Copying) -> Result<PathBuf,
         if data.read(&mut end).map_err(|_| Refused::Damaged)? != 0 {
             return Err(Refused::Damaged);
         }
-        part.sync_all()?;
+        mdm_engine::disk::flush(&part)?;
         let mut state = inc.state.clone();
         state.dest = dest.clone();
         state.write(&state_path(&dest))?;
@@ -684,12 +703,12 @@ impl ExportWindow {
 
     /// The window's text above its check box.
     pub fn lines(&self) -> Vec<String> {
-        use crate::i18n::{fmt, isolate, t};
+        use crate::i18n::{file_name, fmt, t};
         let mut out = vec![fmt(
             // i18n: Export unfinished download: the download and how much of it is on the disk; {file} = its name; {so_far} = like "1.20 GB of 2.00 GB (60%)"
             t("{file}: {so_far} downloaded."),
             &[
-                ("file", &isolate(&self.src.file_name)),
+                ("file", &file_name(&self.src.file_name)),
                 (
                     "so_far",
                     &so_far(self.src.downloaded, self.src.size.unwrap_or(0)),
@@ -853,7 +872,7 @@ impl ImportWindow {
 
     /// The window's text above the folder.
     pub fn lines(&self) -> Vec<String> {
-        use crate::i18n::{fmt, isolate, ltr, t};
+        use crate::i18n::{file_name, fmt, ltr, t};
         let inc = &self.incoming;
         let host = inc.state.url.host_str().unwrap_or_default();
         let mut out = vec![fmt(
@@ -862,7 +881,7 @@ impl ImportWindow {
                 "{file}: {so_far} downloaded from {site}, exported by Mister Download Manager {version}.",
             ),
             &[
-                ("file", &isolate(&inc.file_name)),
+                ("file", &file_name(&inc.file_name)),
                 ("so_far", &so_far(inc.held(), inc.state.size)),
                 ("site", &ltr(host)),
                 ("version", &ltr(inc.version.as_deref().unwrap_or("?"))),
@@ -1066,7 +1085,7 @@ pub fn saved_text(path: &Path, src: &Source) -> String {
         &[
             (
                 "file",
-                &crate::i18n::isolate(
+                &crate::i18n::file_name(
                     &path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
@@ -1084,7 +1103,7 @@ pub fn imported_text(inc: &Incoming) -> String {
         // i18n: Import unfinished download is done; {file} = the download's name; {percent} = how much of it was downloaded, like 78%
         crate::i18n::t("{file} is in the list, stopped at {percent}: Resume goes on from there."),
         &[
-            ("file", &crate::i18n::isolate(&inc.file_name)),
+            ("file", &crate::i18n::file_name(&inc.file_name)),
             (
                 "percent",
                 &crate::i18n::ltr(&crate::i18n::percent(
@@ -1104,7 +1123,7 @@ pub fn changed_text(name: &str) -> String {
         crate::i18n::t(
             "{file} changed on the server since it was exported, so the data brought with it can't be used: it is downloading again from the beginning.",
         ),
-        &[("file", &crate::i18n::isolate(name))],
+        &[("file", &crate::i18n::file_name(name))],
     )
 }
 

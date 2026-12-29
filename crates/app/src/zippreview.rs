@@ -327,7 +327,7 @@ fn rows_of(l: &Listing, archive: &str, ticked: &[String]) -> Rows {
     let total: u64 = rows.sizes.iter().sum();
     rows.heading = format!(
         "{}  ({}, {})",
-        crate::i18n::isolate(archive),
+        crate::i18n::file_name(archive),
         crate::i18n::tn(rows.names.len() as u64, "{n} file", "{n} files"),
         crate::model::size(total)
     );

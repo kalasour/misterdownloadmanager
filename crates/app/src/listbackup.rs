@@ -886,7 +886,7 @@ impl ImportWindow {
 
     /// The window's lines: what the file is, then what Import does with `plan`.
     pub fn lines(&self, plan: &Plan) -> Vec<String> {
-        use crate::i18n::{fmt, isolate, ltr, t, tn};
+        use crate::i18n::{file_name, fmt, ltr, t, tn};
         let name = self
             .file
             .file_name()
@@ -902,7 +902,7 @@ impl ImportWindow {
         let mut out = vec![fmt(
             &holds,
             &[
-                ("file", &isolate(&name)),
+                ("file", &file_name(&name)),
                 (
                     "version",
                     &ltr(self.incoming.version.as_deref().unwrap_or("?")),
@@ -1057,7 +1057,7 @@ pub fn saved_text(path: &Path, n: usize) -> String {
         // Its name, as Options' settings export says it: the person chose its place just now.
         &[(
             "file",
-            &crate::i18n::isolate(
+            &crate::i18n::file_name(
                 &path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -1244,6 +1244,19 @@ mod tests {
         let signed = back.items.iter().find(|i| i.id == 6).unwrap();
         assert_eq!(signed.url.password(), None);
         assert!(signed.login.is_none() && signed.context.cookies.is_none());
+    }
+
+    /// A person's own backup keeps the page a purchase was started from whole, its key too:
+    /// without it the restored download can't be given a fresh address (#2730). A package made to
+    /// be handed on leaves it out (`partpack`).
+    #[test]
+    fn a_backup_keeps_the_page_of_a_purchase_whole() {
+        let (mut items, queues, settings) = home();
+        let page = "https://maker.itch.io/ui-pack/download/buyers-own";
+        items[0].page = Some(page.into());
+        let back = read(&export(&items, &queues, &settings)).unwrap();
+        let row = back.items.iter().find(|i| i.id == items[0].id).unwrap();
+        assert_eq!(row.page.as_deref(), Some(page));
     }
 
     #[test]

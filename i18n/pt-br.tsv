@@ -8932,6 +8932,9 @@
 #. {queue} = a queue name such as "Main queue" (keep the braces as they are)
 #, machine
 	Starting the queue "{queue}" at its start time	Iniciando a fila “{queue}” no horário programado
+#. text in the download list (sizes, speeds, status); text in phonekit.rs
+#. a video download's status once its page is read, while the video tool chooses its streams and the first connection is made, before any byte comes
+	Starting the video's download…	Iniciando o download do vídeo…
 #. text in helpers.rs
 #. the first start's video helpers: a helper's download has started, its size not known yet
 #. the trailing ... means it is still going on: keep it
@@ -10166,6 +10169,9 @@
 #. the phone's Help page: the user guide's contents (its first page)
 #, machine
 	The whole guide	O guia completo
+#. text in a dialog box
+#. button: download every video of the playlist the pasted link names
+	The whole playlist	Toda a playlist
 #. text in errors.rs
 #. why a file can't be taken out of a ZIP on its server (#1775): the ZIP was replaced on the server after its files were listed; Zip preview is the window that lists them
 #, machine
@@ -10413,6 +10419,9 @@
 #. Options → Export / Import settings: what was pasted or picked is something else than settings copied or exported from Mister Download Manager
 #, machine
 	This isn't Mister Download Manager settings. Copy them with Copy as text, or save them with Export to a file, in the other MDM.	Estas não são configurações do Mister Download Manager. Copie-as com Copiar como texto ou salve-as com Exportar para um arquivo no outro MDM.
+#. text in a dialog box
+#. asked when a pasted YouTube link names a video and the playlist it was opened from: download the one video or every video of the playlist
+	This link opens a video in a playlist. Download only this video, or every video of the playlist?	Este link abre um vídeo em uma playlist. Baixar apenas este vídeo ou todos os vídeos da playlist?
 #. text in playlistdlg.rs
 #. in Download video, a playlist or channel that lists no video
 #, machine
@@ -10533,6 +10542,9 @@
 #. text in errors.rs
 #, machine
 	this version's helpers come with the app and are updated with it	os ajudantes desta versão vêm com o app e são atualizados com ele
+#. text in a dialog box
+#. button: download only the video the pasted link opens, not its playlist
+	This video	Este vídeo
 #. text in videophone.rs
 #. the phone's Download video page: why Subtitles can't be chosen: the video has none
 #, machine
@@ -11385,6 +11397,9 @@
 #. a field of a playlist's file name template: the video's id on its site
 #, machine
 	Video id	ID do vídeo
+#. text in a dialog box
+#. title of the question asked when a pasted YouTube link names a video and its playlist
+	Video in a playlist	Vídeo em uma playlist
 #. text in the Download video window
 #, machine
 	Video lookups use yt-dlp (about 23 MB, checked against its signature).	As pesquisas de vídeo usam yt-dlp (cerca de 23 MB, verificado em relação à sua assinatura).
@@ -12778,6 +12793,10 @@ extension	All qualities and subtitles...	Todas as qualidades e legendas...
 #, machine
 extension	Allow on all sites	Permitir em todos os sites
 #. text in the browser extension
+#. name of the Alt key (Option on a Mac) in the popup's hint; the app's Options → General → Keys chooses it
+#, machine
+extension	Alt	Alt
+#. text in the browser extension
 #. choice under Send downloads to: an MDM running on another computer of the network, such as a home server; keep the name Mister Download Manager as it is
 #, machine
 extension	Another Mister Download Manager (a server)	Outro Mister Download Manager (um servidor)
@@ -12880,6 +12899,14 @@ extension	Copy link	Copiar link
 #. in the menu under the download button over a video: finding the video's qualities failed; the app's own explanation follows on the next line
 #, machine
 extension	Could not look it up	Não foi possível buscar
+#. text in the browser extension
+#. name of the Ctrl key in the popup's hint; the app's Options → General → Keys chooses it
+#, machine
+extension	Ctrl	Ctrl
+#. text in the browser extension
+#. name of the Delete key (Del on some keyboards) in the popup's hint; the app's Options → General → Keys chooses it
+#, machine
+extension	Del/Delete	Del/Delete
 #. text in the browser extension
 #. button of the question in the Downloads tab of the toolbar button's popup (the list of Mister Download Manager's newest downloads): deletes the file; verb
 #, machine
@@ -13027,9 +13054,10 @@ extension	Hide on this video	Ocultar neste vídeo
 #, machine
 extension	Hide the download button in full screen	Ocultar o botão de download em tela cheia
 #. text in the browser extension
-#. hint in the toolbar button's popup; Alt is the keyboard key
+#. hint in the toolbar button's popup; $key$ is the keyboard key held while clicking a link (Alt by default, set in the app's Options → General → Keys)
+#. {key} = a key name such as "Alt" (keep the braces as they are)
 #, machine
-extension	Hold Alt while clicking a link to let the browser download it.	Mantenha Alt pressionado ao clicar em um link para que o navegador o baixe.
+extension	Hold {key} while clicking a link to let the browser download it.	Mantenha {key} pressionado ao clicar em um link para que o navegador o baixe.
 #. text in the browser extension
 #. link under a connection problem in the toolbar button's popup, to the help page's section for it
 #, machine
@@ -13443,6 +13471,10 @@ extension	Settings	Configurações
 #, machine
 extension	Share...	Compartilhar...
 #. text in the browser extension
+#. name of the Shift key in the popup's hint; the app's Options → General → Keys chooses it
+#, machine
+extension	Shift	Shift
+#. text in the browser extension
 #. button on the download button over a video after a download was added: shows that download in the app's window; verb; very short
 #. name of the row of filters in the Downloads tab of the toolbar button's popup (the list of Mister Download Manager's newest downloads) (All, Running, Done, Failed), read by screen readers; verb
 #. label read by screen readers for the row of chips (All, Video, Audio only) that filters the list of qualities in the menu of the download button over a video; a verb, short
@@ -13603,6 +13635,10 @@ extension	This system can't do that.	Este sistema não pode fazer isso.
 #. in the Downloads tab of the toolbar button's popup (the list of Mister Download Manager's newest downloads) when the app is too old to list its downloads here
 #, machine
 extension	This version can't list its downloads here yet.	Esta versão ainda não pode listar seus downloads aqui.
+#. text in the browser extension
+#. command in the menu of the download button over a video, shown when the site has a picture of the video (its thumbnail, its cover): saves only that picture (as a .jpg file), no video and no sound, without opening the app's window; also the short name of that download shown on the button afterwards
+#, machine
+extension	Thumbnail only	Apenas miniatura
 #. text in the browser extension
 #. button on the download button over a video when it is off on this web site: turns it on again here; verb; very short
 #, machine
@@ -14638,6 +14674,9 @@ menubar	&View	&Exibir
 #. noun: title of the side pane beside the download list that shows the selected download's picture and details (#1368)
 #, machine
 pane	Preview	Visualização
+#. text in the Add torrent window
+#. Torrent settings: tab title: settings about sharing/seeding (sharing finished torrents, where it stops, and the upload speed); a noun or heading, not the status "sharing now"
+tab	Sharing	Compartilhamento
 #. text in phonesel.rs
 #. the phone's text selection toolbar: take the selected text out to the clipboard
 #, machine

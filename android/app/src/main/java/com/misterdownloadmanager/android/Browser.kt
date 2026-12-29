@@ -11,6 +11,7 @@ import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebView
 import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
@@ -99,6 +100,67 @@ object Browser {
         get() = prefs.getBoolean("tabsGrid", true)
         set(v) = prefs.edit().putBoolean("tabsGrid", v).apply()
 
+    // ---- how pages are drawn (#2736, DrawChoice) ----
+
+    /** The phone's WebView and Android, by version; null until [learnDrawingVersion] ran. */
+    @Volatile
+    private var drawingVersion: String? = null
+
+    /**
+     * Asked of Android in the background: before the first page is made (BrowserStart), or when a
+     * choice is saved before that. A choice that had to be saved without it gets it now.
+     */
+    fun learnDrawingVersion() {
+        val webView = try {
+            WebViewCompat.getCurrentWebViewPackage(app)?.versionName
+        } catch (e: Throwable) {
+            Log.w(TAG, "WebView's version", e)
+            null
+        }
+        val version = "$webView ${android.os.Build.FINGERPRINT}"
+        synchronized(drawingLock) {
+            drawingVersion = version
+            DrawChoice.completed(drawing, version)?.let { prefs.edit().putString("drawing", it).apply() }
+        }
+    }
+
+    /** Held while the choice is read and written: the person and [learnDrawingVersion] may both be at it. */
+    private val drawingLock = Any()
+
+    private val drawing: String? get() = prefs.getString("drawing", null)
+
+    /** Pages are drawn without the phone's graphics chip. */
+    val softwareDrawing: Boolean get() = DrawChoice.software(drawing, drawingVersion)
+
+    /** MDM turned that on by itself. */
+    val softwareFound: Boolean get() = DrawChoice.isFound(drawing, drawingVersion)
+
+    val looksAtPages: Boolean get() = DrawChoice.looks(drawing, drawingVersion)
+
+    /** The person's choice (the browser's settings), for the open pages too. */
+    fun setSoftwareDrawing(on: Boolean) {
+        synchronized(drawingLock) {
+            prefs.edit().putString("drawing", DrawChoice.byHand(on, drawingVersion)).apply()
+        }
+        if (drawingVersion == null) kotlin.concurrent.thread(name = "mdm-webview-version") { learnDrawingVersion() }
+        BrowserTabs.drawAll(on)
+        changed()
+    }
+
+    /**
+     * MDM found that this phone leaves pages black (`on`), or that it was wrong. Written before it
+     * returns, never on the main thread: the app may hang and be closed the next moment (#3694).
+     */
+    fun foundDrawing(on: Boolean) {
+        synchronized(drawingLock) {
+            // Taking it back takes back MDM's own choice, never one the person made meanwhile.
+            if (!on && !softwareFound) return
+            val e = prefs.edit()
+            if (on) e.putString("drawing", DrawChoice.found(drawingVersion)) else e.remove("drawing")
+            e.commit()
+        }
+    }
+
     fun get(key: String): String? = when (key) {
         "adblock" -> if (adBlock) "1" else "0"
         "search" -> engine.id
@@ -111,7 +173,11 @@ object Browser {
 
     fun set(key: String, value: String) {
         when (key) {
-            "adblock" -> prefs.edit().putBoolean("adblock", value == "1" || value == "true").apply()
+            "adblock" -> {
+                prefs.edit().putBoolean("adblock", value == "1" || value == "true").apply()
+                // Turned on: its lists now, loaded or downloaded (never while it is off).
+                Lists.start()
+            }
             "search" -> if (engines.any { it.id == value }) prefs.edit().putString("search", value).apply()
             "home" -> {
                 val v = value.trim()
@@ -146,6 +212,10 @@ object Browser {
     var rtl = false
         private set
 
+    /** Pages' Click'n'Load goes to Link grabber (Settings → Link grabber, off by default; [ClickNLoad]). */
+    var clickNLoad = false
+        private set
+
     /** The interface's language (dates and numbers the browser writes itself, in its way). */
     @Volatile
     var locale: java.util.Locale = java.util.Locale.getDefault()
@@ -164,6 +234,8 @@ object Browser {
             }
             texts = m
             rtl = o.optBoolean("__rtl", false)
+            clickNLoad = o.optBoolean("__cnl", false)
+            BrowserTabs.all().forEach { it.clickNLoad() }
             o.optString("__lang").takeIf { it.isNotBlank() }?.let { locale = java.util.Locale.forLanguageTag(it) }
         } catch (e: Throwable) {
             Log.w(TAG, "the browser's words", e)
@@ -242,12 +314,18 @@ object Browser {
         }
     }
 
-    /** Cookies, site data, cache, the history and the tabs' pages forgotten. */
-    fun clearData() {
+    /**
+     * Cookies, site data, cache, the history and the tabs' pages forgotten: once WebView has
+     * started (BrowserStart), whose start would otherwise hold the main thread here, from
+     * Settings → Browser with no page open.
+     */
+    fun clearData() = BrowserStart.whenReady(app) { clearNow() }
+
+    private fun clearNow() {
         CookieManager.getInstance().removeAllCookies(null)
         CookieManager.getInstance().flush()
         WebStorage.getInstance().deleteAllData()
-        clearPrivate()
+        clearPrivateNow()
         BrowserTabs.all().forEach { it.web?.clearCache(true) }
         WebView(app).apply {
             clearCache(true)
@@ -261,8 +339,13 @@ object Browser {
         changed()
     }
 
-    /** The private tabs' cookies and storage forgotten (the last private tab closed). */
-    fun clearPrivate() {
+    /**
+     * The private tabs' cookies and storage forgotten (the last private tab closed), once WebView
+     * has started: a private tab closed while it starts must not wait for it on the main thread.
+     */
+    fun clearPrivate() = BrowserStart.whenReady(app) { clearPrivateNow() }
+
+    private fun clearPrivateNow() {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             try {
                 val p = ProfileStore.getInstance().getOrCreateProfile(PRIVATE_PROFILE)
@@ -372,24 +455,23 @@ object Browser {
         private lateinit var dir: File
 
         /**
-         * Where the lists are, as Settings → Browser and the shield say it: `ready` (loaded),
-         * `updating`, `failed` (none ever loaded and the last try failed: retried by itself) or
-         * `none` (not downloaded yet).
+         * Where the lists are, as the settings say it ([BlockListsState]): `ready` (on the phone,
+         * loaded or not), `updating`, `failed` (none here and the last try failed: retried by
+         * itself) or `none` (not downloaded yet).
          */
         val status: String
-            get() = when {
-                ready -> "ready"
-                updating -> "updating"
-                failed -> "failed"
-                else -> "none"
-            }
+            get() = BlockListsState.of(ready, updating, failed, prefs.getLong("listsUpdated", 0))
 
-        /** The blocker loaded, and its lists brought up to date if due: when the browser opens. */
+        /**
+         * The blocker loaded, and its lists brought up to date if due: when the browser opens, or
+         * blocking is turned on. Nothing while it is off.
+         */
         fun start() = run(force = false)
 
         fun update(force: Boolean) = run(force)
 
         private fun run(force: Boolean) {
+            if (!BlockListsState.wanted(adBlock, force)) return
             if (!::dir.isInitialized) dir = File(app.filesDir, "adblock").apply { mkdirs() }
             if (!busy.compareAndSet(false, true)) return
             Thread({

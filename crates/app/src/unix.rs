@@ -949,7 +949,7 @@ fn replace(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
             f.write_all(bytes)?;
             // The mode asked for, whatever the umask took away.
             f.set_permissions(std::fs::Permissions::from_mode(mode))?;
-            f.sync_all()
+            mdm_engine::disk::flush(&f)
         })
         .and_then(|()| std::fs::rename(&tmp, path));
     if written.is_err() {
@@ -2802,6 +2802,48 @@ pub fn on_wayland() -> bool {
     window_system().wayland
 }
 
+/// Linux: whether the main window can be hidden, with the notification area's icon as the way
+/// back. X11's always. A Wayland window is taken off the screen (unmapped) and mapped again as a
+/// new one; a desktop with a dock or a taskbar minimizes it there instead, as before. Hyprland,
+/// sway and other window managers have nowhere to minimize to and ignore it: the window stayed on
+/// the screen (#3615).
+#[cfg(target_os = "linux")]
+pub fn can_hide_main_window() -> bool {
+    !on_wayland() || !desktop_has_taskbar()
+}
+
+/// Linux: whether the desktop has a dock or a taskbar of its own ([`has_taskbar`]). A window
+/// manager on its own (Hyprland, sway, niri, river) has none; Wayland has no request that tells.
+#[cfg(target_os = "linux")]
+pub fn desktop_has_taskbar() -> bool {
+    has_taskbar(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
+}
+
+/// [`desktop_has_taskbar`] of `desktop` (`XDG_CURRENT_DESKTOP`, a `:`-separated list).
+#[cfg(target_os = "linux")]
+fn has_taskbar(desktop: &str) -> bool {
+    desktop.split(':').any(|d| {
+        [
+            "GNOME",
+            "KDE",
+            "XFCE",
+            "Cinnamon",
+            "X-Cinnamon",
+            "COSMIC",
+            "LXQt",
+            "LXDE",
+            "MATE",
+            "Budgie",
+            "Pantheon",
+            "Unity",
+            "Deepin",
+            "DDE",
+        ]
+        .iter()
+        .any(|known| d.trim().eq_ignore_ascii_case(known))
+    })
+}
+
 /// Linux: MDM's windows are X11's in a Wayland session (XWayland), its default there.
 #[cfg(target_os = "linux")]
 pub fn on_xwayland() -> bool {
@@ -2964,6 +3006,8 @@ pub mod csd {
     struct Requests {
         conn: x11rb::rust_connection::RustConnection,
         root: u32,
+        check: u32,
+        supported: u32,
         show_menu: u32,
         frame_extents: u32,
         move_resize: u32,
@@ -3542,6 +3586,29 @@ pub mod csd {
 
     type Probed = (Option<WindowManager>, bool);
 
+    /// EWMH's check window of the window manager that runs: the root names it and it names itself
+    /// too (a stale one, left by a window manager that ended, doesn't).
+    fn wm_window(conn: &impl Connection, root: u32, check: u32) -> Option<u32> {
+        let window = |of: u32| -> Option<u32> {
+            let r = conn
+                .get_property(false, of, check, AtomEnum::WINDOW, 0, 1)
+                .ok()?
+                .reply()
+                .ok()?;
+            r.value32()?.next()
+        };
+        window(root).filter(|w| window(*w) == Some(*w))
+    }
+
+    /// The window manager's `_NET_SUPPORTED`.
+    fn wm_supported(conn: &impl Connection, root: u32, supported: u32) -> Vec<u32> {
+        conn.get_property(false, root, supported, AtomEnum::ATOM, 0, 4096)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| r.value32().map(|v| v.collect()))
+            .unwrap_or_default()
+    }
+
     fn probe() -> Result<Probed, Box<dyn std::error::Error>> {
         let (conn, screen) = x11rb::rust_connection::RustConnection::connect(None)?;
         let root = conn.setup().roots.get(screen).ok_or("no such screen")?.root;
@@ -3563,29 +3630,14 @@ pub mod csd {
             atom("_NET_WM_STATE_MAXIMIZED_VERT")?,
             atom("_NET_WM_STATE_MAXIMIZED_HORZ")?,
         );
-        let window = |of: u32| -> Option<u32> {
-            let r = conn
-                .get_property(false, of, check, AtomEnum::WINDOW, 0, 1)
-                .ok()?
-                .reply()
-                .ok()?;
-            r.value32()?.next()
-        };
-        // EWMH: a window manager runs when the root's check window names itself too (a
-        // stale one, left by a window manager that ended, doesn't).
-        let wm = window(root).filter(|w| window(*w) == Some(*w)).map(|w| {
+        let wm = wm_window(&conn, root, check).map(|w| {
             let name = conn
                 .get_property(false, w, name, utf8, 0, 256)
                 .ok()
                 .and_then(|c| c.reply().ok())
                 .map(|r| String::from_utf8_lossy(&r.value).into_owned())
                 .unwrap_or_default();
-            let list: Vec<u32> = conn
-                .get_property(false, root, supported, AtomEnum::ATOM, 0, 4096)
-                .ok()
-                .and_then(|c| c.reply().ok())
-                .and_then(|r| r.value32().map(|v| v.collect()))
-                .unwrap_or_default();
+            let list = wm_supported(&conn, root, supported);
             WindowManager {
                 name,
                 window_menu: list.contains(&show_menu),
@@ -3605,6 +3657,8 @@ pub mod csd {
         *CONN.lock().unwrap_or_else(|e| e.into_inner()) = Some(Requests {
             conn,
             root,
+            check,
+            supported,
             show_menu,
             frame_extents,
             move_resize,
@@ -3693,18 +3747,44 @@ pub mod csd {
                 .is_some_and(|w| w.frame_extents)
     }
 
+    /// Whether X11's window manager has a window menu of its own (`_GTK_SHOW_WINDOW_MENU`):
+    /// Mutter, KWin, xfwm4, Muffin and Marco, the desktops' own. i3, sway and Hyprland have none.
+    fn has_window_menu() -> bool {
+        WM.get()
+            .and_then(Option::as_ref)
+            .is_some_and(|w| w.window_menu)
+    }
+
+    /// Whether X11's window manager is none of the desktops' own ([`has_window_menu`]). Looked up
+    /// as a dialog opens until one is found: MDM started with the session can be there first, and
+    /// "none yet" isn't a tiling one (#3615).
+    #[cfg_attr(test, allow(dead_code))]
+    pub fn tiling_window_manager() -> bool {
+        static FOUND: OnceLock<bool> = OnceLock::new();
+        if let Some(tiling) = FOUND.get() {
+            return *tiling;
+        }
+        let guard = CONN.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(r) = guard.as_ref() else {
+            return false;
+        };
+        let list = match wm_window(&r.conn, r.root, r.check) {
+            Some(_) => wm_supported(&r.conn, r.root, r.supported),
+            None => return false,
+        };
+        // Not filled in yet: the window manager is still starting.
+        if list.is_empty() {
+            return false;
+        }
+        *FOUND.get_or_init(|| !list.contains(&r.show_menu))
+    }
+
     /// Opens the window manager's own window menu for the main window at the pointer (X11:
     /// `_GTK_SHOW_WINDOW_MENU`, as GTK's client-side title bars ask for it); false where it has
     /// none (the caller shows MDM's own).
     pub fn show_window_menu() -> bool {
         let window = super::MAIN_X11_WINDOW.load(Ordering::Relaxed);
-        if window == 0
-            || super::on_wayland()
-            || !WM
-                .get()
-                .and_then(Option::as_ref)
-                .is_some_and(|w| w.window_menu)
-        {
+        if window == 0 || super::on_wayland() || !has_window_menu() {
             return false;
         }
         let guard = CONN.lock().unwrap_or_else(|e| e.into_inner());
@@ -6144,6 +6224,220 @@ pub fn process_alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
+/// The socket of the X11 connection winit opened ([`remember_x11_connection`]), for
+/// [`wait_without_window`].
+#[cfg(target_os = "linux")]
+static X11_CONNECTION: std::sync::OnceLock<libc::c_int> = std::sync::OnceLock::new();
+
+/// Linux, X11 (XWayland too): the crash monitor's report window is open on `display` (eframe's
+/// creation context); its connection is closed once the window is ([`wait_without_window`]).
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub fn remember_x11_connection(display: &impl raw_window_handle::HasDisplayHandle) {
+    let Ok(raw_window_handle::RawDisplayHandle::Xlib(h)) =
+        display.display_handle().map(|h| h.as_raw())
+    else {
+        return;
+    };
+    let Some(dpy) = h.display else { return };
+    // SAFETY: NUL-terminated names; RTLD_NOLOAD only finds the library winit already loaded.
+    let number = unsafe {
+        let lib = libc::dlopen(
+            c"libX11.so.6".as_ptr(),
+            libc::RTLD_LAZY | libc::RTLD_LOCAL | libc::RTLD_NOLOAD,
+        );
+        if lib.is_null() {
+            return;
+        }
+        libc::dlsym(lib, c"XConnectionNumber".as_ptr())
+    };
+    if number.is_null() {
+        return;
+    }
+    type ConnectionNumber = unsafe extern "C" fn(*mut std::ffi::c_void) -> libc::c_int;
+    // SAFETY: the symbol is Xlib's XConnectionNumber, of this signature (Xlib.h).
+    let number = unsafe { std::mem::transmute::<*mut std::ffi::c_void, ConnectionNumber>(number) };
+    // SAFETY: winit's display, open for the program's life.
+    let _ = X11_CONNECTION.set(unsafe { number(dpy.as_ptr()) });
+}
+
+/// Wait for `later` (the crash monitor's thread that hears MDM) once the report window is closed.
+/// eframe keeps winit's event loop, and its connection to the X server, for the thread's life.
+/// winit asked there for every movement of the mouse; nothing reads them now, and the X server
+/// would keep them all. So the connection ends here. (Wayland sends nothing to a program without
+/// a window that would pile up.)
+#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg_attr(target_os = "linux", allow(unsafe_code))]
+pub fn wait_without_window(later: std::thread::JoinHandle<()>) -> std::thread::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(socket) = X11_CONNECTION.get() {
+        // SAFETY: a socket's number; it stays open (Xlib's), only its connection ends. Nothing
+        // calls Xlib any more: the windows are gone, and the process ends by `exit_now`.
+        unsafe { libc::shutdown(*socket, libc::SHUT_RDWR) };
+    }
+    later.join()
+}
+
+/// The program in front before the crash monitor's report window ([`macos_remember_front`]), by its
+/// process; 0: none known.
+#[cfg(target_os = "macos")]
+static FRONT_BEFORE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Remember the program in front, called before the crash monitor's report window takes its place;
+/// `parent` (MDM) when macOS names none, or the monitor itself.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn macos_remember_front(parent: u32) {
+    use objc2::msg_send;
+    use objc2::rc::autoreleasepool;
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::NSWorkspace;
+
+    let front: i32 = autoreleasepool(|_| {
+        let workspace = NSWorkspace::sharedWorkspace();
+        // SAFETY: `frontmostApplication` is an NSRunningApplication or nil, alive in this pool.
+        unsafe {
+            let app: *mut AnyObject = msg_send![&*workspace, frontmostApplication];
+            if app.is_null() {
+                0
+            } else {
+                msg_send![app, processIdentifier]
+            }
+        }
+    });
+    let own = std::process::id().cast_signed();
+    let front = if front > 0 && front != own {
+        front
+    } else {
+        parent.cast_signed()
+    };
+    FRONT_BEFORE.store(front, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Ask macOS to bring the program of [`macos_remember_front`] to the front; whether it still runs.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn macos_front_back() -> bool {
+    use objc2::msg_send;
+    use objc2::rc::autoreleasepool;
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+
+    let pid = FRONT_BEFORE.load(std::sync::atomic::Ordering::Relaxed);
+    let Some(class) = AnyClass::get(c"NSRunningApplication").filter(|_| pid > 0) else {
+        return false;
+    };
+    autoreleasepool(|_| {
+        // SAFETY: on the main thread; the answer is an NSRunningApplication or nil, alive in this
+        // pool, and no option is set.
+        unsafe {
+            let app: *mut AnyObject =
+                msg_send![class, runningApplicationWithProcessIdentifier: pid];
+            if app.is_null() {
+                return false;
+            }
+            let _: Bool = msg_send![app, activateWithOptions: 0usize];
+        }
+        true
+    })
+}
+
+/// Wait for `later` (the crash monitor's thread that hears MDM) once the report window is closed:
+/// MDM's second icon leaves the Dock, the program used before comes to the front, and the system's
+/// events are still answered (else macOS calls the monitor "not responding", and it could hold up
+/// a logout). Keys aren't: Cmd+Q as the window closes would end the monitor, not MDM. Sleeps until
+/// an event or the thread's end.
+#[cfg(target_os = "macos")]
+pub fn wait_without_window(later: std::thread::JoinHandle<()>) -> std::thread::Result<()> {
+    use objc2::MainThreadMarker;
+    use objc2::rc::autoreleasepool;
+    use objc2_app_kit::{NSApplication, NSEventMask, NSEventType};
+    use objc2_foundation::{NSDate, NSString};
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return later.join();
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    // NSDefaultRunLoopMode's own value.
+    let mode = NSString::from_str("kCFRunLoopDefaultMode");
+    // The next event until `until`, answered.
+    let serve = |until: &NSDate| {
+        autoreleasepool(|_| {
+            let next = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                NSEventMask::Any,
+                Some(until),
+                &mode,
+                true,
+            );
+            if let Some(event) = next
+                && !matches!(event.r#type(), NSEventType::KeyDown | NSEventType::KeyUp)
+            {
+                app.sendEvent(&event);
+            }
+        });
+    };
+    // The front goes back to the program that had it, by events, and only then does the monitor
+    // hide and leave the Dock. Hiding alone leaves the choice to macOS, which kept the monitor in
+    // front, without a window: MDM got no key.
+    if app.isActive() && !macos_front_back() {
+        tracing::warn!("crash monitor: the program used before it is gone");
+    }
+    let given_up = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while app.isActive() && std::time::Instant::now() < given_up {
+        serve(&NSDate::dateWithTimeIntervalSinceNow(0.05));
+    }
+    if app.isActive() {
+        tracing::warn!("crash monitor: macOS keeps it in front");
+    }
+    app.hide(None);
+    macos_show_in_dock(false);
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tell.send(later.join());
+        macos_wake_main_loop();
+    });
+    loop {
+        match told.try_recv() {
+            Ok(ended) => return ended,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return Ok(()),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        serve(&NSDate::distantFuture());
+    }
+}
+
+/// An empty event for the main thread, from any thread: it wakes [`wait_without_window`], and is
+/// kept for it when it isn't waiting yet.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+fn macos_wake_main_loop() {
+    use objc2::rc::autoreleasepool;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::NSPoint;
+
+    autoreleasepool(|_| {
+        let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+            NSEventType::ApplicationDefined,
+            NSPoint::new(0.0, 0.0),
+            NSEventModifierFlags::empty(),
+            0.0,
+            0,
+            None,
+            0,
+            0,
+            0,
+        );
+        let Some(event) = event else { return };
+        // SAFETY: the shared application exists (its loop has run); AppKit allows
+        // postEvent:atStart: from any thread, with an event it keeps.
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let _: () = msg_send![app, postEvent: &*event, atStart: false];
+        }
+    });
+}
+
 /// The OpenGL driver in its own words, for the log and the crash reports (#280): its renderer
 /// (the graphics card) and version (Mesa's carries its own: "4.6 (Core Profile) Mesa 24.0.5").
 /// Windows: win32.rs.
@@ -6350,6 +6644,53 @@ fn set_xattr(path: &Path, name: &str, value: &str) {
             0,
         )
     };
+}
+
+/// macOS: the files or folders `a` and `b`, both there and on one volume, trade places in one step
+/// (rename(2)'s `RENAME_SWAP`): each name always has one of the two, even when MDM or the Mac
+/// stops. False, with nothing moved, where the volume can't (APFS can).
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub fn swap_places(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let a = CString::new(a.as_os_str().as_bytes())?;
+    let b = CString::new(b.as_os_str().as_bytes())?;
+    // SAFETY: both paths are NUL-terminated and live through the call, which keeps neither.
+    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } == 0 {
+        return Ok(true);
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        // The volume doesn't take the flag; some network ones call it invalid.
+        Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL) => Ok(false),
+        _ => Err(e),
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod swap_tests {
+    /// Two folders trade places whole; with one missing nothing moves and it is an error, never
+    /// "this volume can't".
+    #[test]
+    fn two_folders_trade_places() {
+        let root = tempfile::tempdir().unwrap();
+        let (a, b) = (root.path().join("a"), root.path().join("b"));
+        for dir in [&a, &b] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(
+                dir.join("name"),
+                dir.file_name().unwrap().as_encoded_bytes(),
+            )
+            .unwrap();
+        }
+        assert!(super::swap_places(&a, &b).unwrap());
+        assert_eq!(std::fs::read_to_string(a.join("name")).unwrap(), "b");
+        assert_eq!(std::fs::read_to_string(b.join("name")).unwrap(), "a");
+        let e = super::swap_places(&a, &root.path().join("missing")).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(std::fs::read_to_string(a.join("name")).unwrap(), "b");
+    }
 }
 
 /// Tests: one extended attribute of `path` (`webmark::assert_marked`): None when it has none of
@@ -7654,6 +7995,26 @@ mod tests {
             "Wayfire",
         ] {
             assert!(!desktop_looks_after_x11(d), "{d}");
+        }
+    }
+
+    /// #3615: the desktops that place every window themselves, and the window managers that tile.
+    #[test]
+    fn desktops_have_a_taskbar_and_tiling_window_managers_none() {
+        for d in [
+            "GNOME",
+            "ubuntu:GNOME",
+            "KDE",
+            "XFCE",
+            "X-Cinnamon",
+            "COSMIC",
+            "LXQt",
+            "Budgie:GNOME",
+        ] {
+            assert!(super::has_taskbar(d), "{d}");
+        }
+        for d in ["", "Hyprland", "sway", "niri", "river", "labwc:wlroots"] {
+            assert!(!super::has_taskbar(d), "{d}");
         }
     }
 
@@ -10840,5 +11201,667 @@ mod mac_drag {
         if let Some(up) = mouse_event(&window, NSEventType::LeftMouseUp, time, 0.0) {
             app.postEvent_atStart(&up, false);
         }
+    }
+}
+
+/// macOS: the system's Quick Look panel, for the file selected in the list (quicklook.rs says
+/// when; discussion #3563).
+///
+/// AppKit has one such panel per app. It takes its file from the first object along the main
+/// window's chain of responders that offers to control it: [`Controller`], put behind MDM's main
+/// window. It is the key window while it is open, so it answers its own keys; those it has no
+/// use for come back to the controller, which sends the arrows on to the list.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub mod quick_look {
+    use std::cell::{Cell, OnceCell, RefCell};
+    use std::path::Path;
+    use std::ptr::NonNull;
+    use std::time::{Duration, Instant};
+
+    use crate::quicklook::{HeldSpace, Sent};
+    use objc2::rc::Retained;
+    use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+    use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+    use objc2_app_kit::{
+        NSApplication, NSApplicationWillHideNotification, NSEvent, NSEventMask,
+        NSEventModifierFlags, NSEventType, NSResponder, NSWindow, NSWindowDelegate,
+        NSWindowWillMiniaturizeNotification,
+    };
+    use objc2_foundation::{NSInteger, NSNotification, NSNotificationCenter, NSString, NSURL};
+    use objc2_quick_look_ui::{
+        QLPreviewItem, QLPreviewPanel, QLPreviewPanelDataSource, QLPreviewPanelDelegate,
+    };
+
+    /// Virtual key codes (HIToolbox's Events.h): places on the keyboard, the same in every layout.
+    const SPACE: u16 = 49;
+    const ESCAPE: u16 = 53;
+    /// Home, Page Up, End, Page Down, Down, Up: what moves the list's selection.
+    const MOVES: [u16; 6] = [115, 116, 119, 121, 125, 126];
+
+    /// What the controller holds.
+    #[derive(Default)]
+    pub struct Ivars {
+        /// The file on show; none: MDM offers nothing to the panel.
+        file: RefCell<Option<Retained<NSURL>>>,
+        /// The panel is MDM's to fill.
+        controls: Cell<bool>,
+        /// The Space it opened or closed on.
+        held: RefCell<HeldSpace>,
+        /// Since when the panel owes its word that it shows `file` ([`say`]).
+        unsaid: Cell<Option<Instant>>,
+        ctx: RefCell<Option<egui::Context>>,
+    }
+
+    define_class!(
+        // SAFETY: NSResponder may be subclassed, and Controller doesn't implement Drop.
+        #[unsafe(super(NSResponder))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "MDMQuickLook"]
+        #[ivars = Ivars]
+        pub struct Controller;
+
+        unsafe impl NSObjectProtocol for Controller {}
+
+        /// The panel's search for a controller (QLPreviewPanelController, an informal protocol).
+        impl Controller {
+            #[unsafe(method(acceptsPreviewPanelControl:))]
+            fn accepts(&self, _panel: Option<&QLPreviewPanel>) -> bool {
+                self.ivars().file.borrow().is_some()
+            }
+
+            #[unsafe(method(beginPreviewPanelControl:))]
+            fn begins(&self, panel: Option<&QLPreviewPanel>) {
+                self.ivars().controls.set(true);
+                if let Some(panel) = panel {
+                    // SAFETY: the panel is this controller's from here to `ends`, and the
+                    // controller lives as long as MDM (`CONTROLLER`), so neither outlives it.
+                    unsafe {
+                        panel.setDataSource(Some(ProtocolObject::from_ref(self)));
+                        panel.setDelegate(Some(self));
+                    }
+                }
+            }
+
+            /// Closed, or the system gives the panel to another window.
+            #[unsafe(method(endPreviewPanelControl:))]
+            fn ends(&self, panel: Option<&QLPreviewPanel>) {
+                let mine = self.ivars();
+                mine.controls.set(false);
+                mine.held.borrow_mut().turned();
+                mine.unsaid.set(None);
+                if let Some(panel) = panel {
+                    // SAFETY: as in `begins`; the panel is still this controller's in here.
+                    unsafe {
+                        panel.setDataSource(None);
+                        panel.setDelegate(None);
+                    }
+                }
+                tracing::info!("Quick Look: closed");
+                // The window learns of it (quicklook.rs `tend`), whoever closed it.
+                let ctx = mine.ctx.borrow().clone();
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
+            }
+        }
+
+        impl Controller {
+            /// MDM is about to hide (Cmd+H) or a window of its to go to the Dock. The panel goes
+            /// first: with it open macOS showed MDM's windows again at once after Cmd+H, and it
+            /// stayed on the screen by itself without the minimized window, which draws nothing
+            /// and so can't close it.
+            #[unsafe(method(mdmLeaves:))]
+            fn leaves(&self, _note: Option<&NSNotification>) {
+                if self.ivars().controls.get()
+                    && let Some(panel) = existing(self.mtm())
+                {
+                    panel.orderOut(None);
+                }
+            }
+        }
+
+        unsafe impl QLPreviewPanelDataSource for Controller {
+            #[unsafe(method(numberOfPreviewItemsInPreviewPanel:))]
+            fn count(&self, _panel: Option<&QLPreviewPanel>) -> NSInteger {
+                self.ivars().file.borrow().is_some().into()
+            }
+
+            #[unsafe(method_id(previewPanel:previewItemAtIndex:))]
+            fn item(
+                &self,
+                _panel: Option<&QLPreviewPanel>,
+                _index: NSInteger,
+            ) -> Option<Retained<ProtocolObject<dyn QLPreviewItem>>> {
+                let file = self.ivars().file.borrow().clone();
+                file.map(ProtocolObject::from_retained)
+            }
+        }
+
+        unsafe impl NSWindowDelegate for Controller {}
+
+        unsafe impl QLPreviewPanelDelegate for Controller {
+            /// A key or click the panel has no use for.
+            #[unsafe(method(previewPanel:handleEvent:))]
+            fn unused(&self, panel: Option<&QLPreviewPanel>, event: Option<&NSEvent>) -> bool {
+                self.take_unused(panel, event)
+            }
+        }
+    );
+
+    impl Controller {
+        /// A key the panel left over: Space and Esc close it, the keys that move the list's
+        /// selection go on to the list. True: used.
+        fn take_unused(&self, panel: Option<&QLPreviewPanel>, event: Option<&NSEvent>) -> bool {
+            let (Some(panel), Some(event)) = (panel, event) else {
+                return false;
+            };
+            let down = event.r#type() == NSEventType::KeyDown;
+            if !down && event.r#type() != NSEventType::KeyUp {
+                return false;
+            }
+            let held = NSEventModifierFlags::Command
+                | NSEventModifierFlags::Option
+                | NSEventModifierFlags::Control
+                | NSEventModifierFlags::Shift;
+            if event.modifierFlags().intersects(held) {
+                return false;
+            }
+            match event.keyCode() {
+                // The panel closes on these by itself; should a macOS leave them to its
+                // delegate, they do the same.
+                SPACE | ESCAPE if down && !event.isARepeat() => {
+                    panel.orderOut(None);
+                    true
+                }
+                key if MOVES.contains(&key) => {
+                    let app = NSApplication::sharedApplication(self.mtm());
+                    let Some(view) = app.mainWindow().and_then(|w| w.contentView()) else {
+                        return false;
+                    };
+                    if down {
+                        view.keyDown(event);
+                    } else {
+                        view.keyUp(event);
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+    }
+
+    thread_local! {
+        /// Made at the first Space and kept: neither the window nor the panel keeps it.
+        static CONTROLLER: OnceCell<Retained<Controller>> = const { OnceCell::new() };
+    }
+
+    fn controller(mtm: MainThreadMarker) -> Retained<Controller> {
+        CONTROLLER.with(|c| {
+            c.get_or_init(|| {
+                let this = Controller::alloc(mtm).set_ivars(Ivars::default());
+                // SAFETY: NSResponder's init, on the object just allocated with its ivars set.
+                let this: Retained<Controller> = unsafe { msg_send![super(this), init] };
+                end_held_space(&this);
+                // SAFETY: `leaves` takes a notification, and the controller lives as long as MDM.
+                unsafe {
+                    let center = NSNotificationCenter::defaultCenter();
+                    for name in [
+                        NSApplicationWillHideNotification,
+                        NSWindowWillMiniaturizeNotification,
+                    ] {
+                        center.addObserver_selector_name_object(
+                            &this,
+                            sel!(mdmLeaves:),
+                            Some(name),
+                            None,
+                        );
+                    }
+                }
+                this
+            })
+            .clone()
+        })
+    }
+
+    /// From now on a Space held down since the panel opened or closed sends nothing more, but
+    /// for its release to a window of MDM's ([`HeldSpace`]).
+    fn end_held_space(controller: &Retained<Controller>) {
+        let controller = controller.clone();
+        let look = block2::RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+            // SAFETY: AppKit hands the block a live event.
+            let key = unsafe { event.as_ref() };
+            if key.keyCode() == SPACE {
+                let sent = if key.r#type() == NSEventType::KeyUp {
+                    Sent::Up
+                } else if key.isARepeat() {
+                    Sent::Repeat
+                } else {
+                    Sent::Down
+                };
+                // A key goes to the key window.
+                let panel = existing(controller.mtm()).is_some_and(|p| p.isKeyWindow());
+                let kept = controller.ivars().held.borrow_mut().keeps(sent, panel);
+                tracing::debug!("Quick Look: Space {sent:?}, kept from the windows: {kept}");
+                if kept {
+                    return std::ptr::null_mut();
+                }
+            }
+            event.as_ptr()
+        });
+        // SAFETY: the block returns the event it was given or null, as AppKit asks.
+        let monitor = unsafe {
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                NSEventMask::KeyDown | NSEventMask::KeyUp,
+                &look,
+            )
+        };
+        // Watches as long as MDM runs, as the controller does.
+        std::mem::forget(monitor);
+    }
+
+    /// Whether `controller` is where [`stand_behind`] puts it.
+    fn stands_behind(window: &NSWindow, controller: &Controller) -> bool {
+        let me: &NSResponder = controller;
+        // SAFETY: a plain getter, on the main thread; what stands there lives as long as the
+        // window, or as MDM (the controller).
+        let next = unsafe { window.nextResponder() };
+        next.as_deref().is_some_and(|n| std::ptr::eq(n, me))
+    }
+
+    /// `controller` at the end of `window`'s chain of responders, where the panel finds it.
+    fn stand_behind(window: &NSWindow, controller: &Controller) {
+        if stands_behind(window, controller) {
+            return;
+        }
+        // SAFETY: a window's next responder isn't retained: the controller lives as long as MDM,
+        // and what stood there before it is the window's own, as it was.
+        unsafe {
+            let next = window.nextResponder();
+            let me: &NSResponder = controller;
+            controller.setNextResponder(next.as_deref());
+            window.setNextResponder(Some(me));
+        }
+    }
+
+    /// The file the panel says it shows.
+    fn current(panel: &QLPreviewPanel) -> Option<String> {
+        // SAFETY: plain getters, on the main thread (the panel can't be had elsewhere).
+        let url = unsafe { panel.currentPreviewItem()?.previewItemURL()? };
+        Some(url.path()?.to_string())
+    }
+
+    /// How long the panel may take to turn to another file, before the log says it didn't.
+    const TURN_WITHIN: Duration = Duration::from_secs(5);
+
+    /// Logs the file on show in the panel's own word, which the macOS checks read
+    /// (tools/lab/macos). The panel turns to a new file some time after it is told to, and
+    /// names the old one until then: asked again until it names the new one.
+    fn say(panel: &QLPreviewPanel, mine: &Ivars) {
+        let Some(since) = mine.unsaid.get() else {
+            return;
+        };
+        let file = mine.file.borrow().clone();
+        let file = file.and_then(|f| f.path()).map(|p| p.to_string());
+        let shows = current(panel);
+        if shows.is_some() && shows == file {
+            mine.unsaid.set(None);
+            tracing::info!("Quick Look: shows \"{}\"", shows.unwrap_or_default());
+        } else if since.elapsed() >= TURN_WITHIN {
+            mine.unsaid.set(None);
+            tracing::warn!("Quick Look: told to show {file:?}, the panel still names {shows:?}");
+        } else if let Some(ctx) = mine.ctx.borrow().as_ref() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    /// The shared panel, if this app has made it.
+    fn existing(mtm: MainThreadMarker) -> Option<Retained<QLPreviewPanel>> {
+        // SAFETY: plain class getters, on the main thread.
+        unsafe {
+            QLPreviewPanel::sharedPreviewPanelExists(mtm)
+                .then(|| QLPreviewPanel::sharedPreviewPanel(mtm))
+                .flatten()
+        }
+    }
+
+    pub struct SystemPanel;
+
+    impl crate::quicklook::Panel for SystemPanel {
+        fn show(&mut self, ctx: &egui::Context, file: &Path) -> bool {
+            let Some(mtm) = MainThreadMarker::new() else {
+                return false;
+            };
+            let Some(path) = file.to_str() else {
+                return false;
+            };
+            // SAFETY: the shared panel, on the main thread.
+            let Some(panel) = (unsafe { QLPreviewPanel::sharedPreviewPanel(mtm) }) else {
+                tracing::warn!("Quick Look: the system gives no panel");
+                return false;
+            };
+            let controller = controller(mtm);
+            let mine = controller.ivars();
+            // Known to be a file: asked of the disk, `fileURLWithPath:` would wait for it here.
+            let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), false);
+            mine.file.replace(Some(url));
+            mine.ctx.replace(Some(ctx.clone()));
+            if !(mine.controls.get() && panel.isVisible()) {
+                let app = NSApplication::sharedApplication(mtm);
+                let Some(window) = app.mainWindow().or_else(|| app.keyWindow()) else {
+                    tracing::warn!("Quick Look: no window of MDM's is in front");
+                    mine.file.replace(None);
+                    return false;
+                };
+                stand_behind(&window, &controller);
+                mine.held.borrow_mut().turned();
+                // SAFETY: on the main thread, with the controller in place.
+                unsafe { panel.updateController() };
+                panel.makeKeyAndOrderFront(None);
+                if !mine.controls.get() {
+                    tracing::warn!("Quick Look: the panel didn't take MDM's file");
+                    mine.file.replace(None);
+                    panel.orderOut(None);
+                    return false;
+                }
+            }
+            // SAFETY: the panel is the controller's now, which is what a reload asks for.
+            unsafe { panel.reloadData() };
+            mine.unsaid.set(Some(Instant::now()));
+            say(&panel, mine);
+            true
+        }
+
+        fn close(&mut self) {
+            let Some(mtm) = MainThreadMarker::new() else {
+                return;
+            };
+            if let Some(panel) = existing(mtm)
+                && panel.isVisible()
+            {
+                panel.orderOut(None);
+            }
+            controller(mtm).ivars().file.replace(None);
+            // AppKit gives the keys to the window in front by itself; this is for a panel that
+            // went without them being given on.
+            let app = NSApplication::sharedApplication(mtm);
+            if app.isActive()
+                && !app.isHidden()
+                && app.keyWindow().is_none()
+                && let Some(window) = app.mainWindow()
+            {
+                window.makeKeyWindow();
+            }
+        }
+
+        fn is_open(&self) -> bool {
+            let Some(mtm) = MainThreadMarker::new() else {
+                return false;
+            };
+            existing(mtm).is_some_and(|panel| {
+                let controller = controller(mtm);
+                let app = NSApplication::sharedApplication(mtm);
+                // Another window of MDM's in front (Options, a new download's): the panel floats
+                // above them all and would hide it, and AppKit leaves it there.
+                let elsewhere = app
+                    .mainWindow()
+                    .is_some_and(|w| !stands_behind(&w, &controller));
+                let open = controller.ivars().controls.get() && !elsewhere && panel.isVisible();
+                if open {
+                    // Asked at every tick while it is open: the time to hear its word.
+                    say(&panel, controller.ivars());
+                }
+                open
+            })
+        }
+    }
+}
+
+/// What tells the watched folder's thread (torrentwatch.rs, #2738) that its folder changed, and
+/// the pipe the app wakes that thread with. Linux and Android: inotify; macOS: a kqueue on the
+/// folder; the BSDs: the pipe alone, so the thread's slow look finds what is new.
+#[allow(unsafe_code)]
+pub mod folder_events {
+    use std::io::{Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+    use std::path::Path;
+    use std::time::Duration;
+
+    /// Ends the thread's wait, from any thread.
+    pub struct FolderWake(UnixStream);
+
+    impl FolderWake {
+        pub fn wake(&self) {
+            // Full, it wakes already.
+            let _ = (&self.0).write(&[1]);
+        }
+    }
+
+    pub struct FolderEvents {
+        woken: UnixStream,
+        /// The folder's own notifications, while it is there: made again by each [`Self::arm`],
+        /// so a folder deleted and made again, or another disk mounted there, is followed.
+        folder: Option<OwnedFd>,
+        /// macOS: the open folder the kqueue in `folder` reports on.
+        #[cfg(target_os = "macos")]
+        opened: Option<OwnedFd>,
+    }
+
+    impl FolderEvents {
+        pub fn new() -> std::io::Result<(FolderEvents, FolderWake)> {
+            let (woken, wake) = UnixStream::pair()?;
+            woken.set_nonblocking(true)?;
+            wake.set_nonblocking(true)?;
+            let events = FolderEvents {
+                woken,
+                folder: None,
+                #[cfg(target_os = "macos")]
+                opened: None,
+            };
+            Ok((events, FolderWake(wake)))
+        }
+
+        /// Watches `dir` from now on; whether the system tells every change in it (not on a
+        /// network folder, whose changes made on other computers it doesn't).
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        pub fn arm(&mut self, dir: &Path) -> bool {
+            use std::os::unix::ffi::OsStrExt;
+            self.folder = None;
+            let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+                return false;
+            };
+            // SAFETY: plain flags; the descriptor is owned below.
+            let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+            if fd < 0 {
+                return false;
+            }
+            // SAFETY: just made, owned by nothing else.
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            // Written files when they are closed: not each write of a download going on there.
+            let mask = libc::IN_CREATE
+                | libc::IN_CLOSE_WRITE
+                | libc::IN_MOVED_TO
+                | libc::IN_MOVED_FROM
+                | libc::IN_DELETE
+                | libc::IN_DELETE_SELF
+                | libc::IN_MOVE_SELF
+                | libc::IN_ONLYDIR;
+            // SAFETY: an open inotify descriptor and a NUL-terminated path.
+            if unsafe { libc::inotify_add_watch(fd.as_raw_fd(), path.as_ptr(), mask) } < 0 {
+                return false;
+            }
+            self.folder = Some(fd);
+            !network(&path)
+        }
+
+        #[cfg(target_os = "macos")]
+        pub fn arm(&mut self, dir: &Path) -> bool {
+            use std::os::unix::ffi::OsStrExt;
+            self.folder = None;
+            self.opened = None;
+            // Nothing is held open on a network volume.
+            if !super::local_volume(dir) {
+                return false;
+            }
+            let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+                return false;
+            };
+            // SAFETY: a NUL-terminated path; O_EVTONLY doesn't keep its disk from being ejected.
+            let opened = unsafe {
+                libc::open(
+                    path.as_ptr(),
+                    libc::O_EVTONLY | libc::O_CLOEXEC | libc::O_DIRECTORY,
+                )
+            };
+            if opened < 0 {
+                return false;
+            }
+            // SAFETY: just opened, owned by nothing else.
+            let opened = unsafe { OwnedFd::from_raw_fd(opened) };
+            // SAFETY: no arguments; the descriptor is owned below.
+            let queue = unsafe { libc::kqueue() };
+            if queue < 0 {
+                return false;
+            }
+            // SAFETY: as above.
+            let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+            let add = |fd: i32, filter: i16, fflags: u32| libc::kevent {
+                ident: fd as libc::uintptr_t,
+                filter,
+                flags: libc::EV_ADD | libc::EV_CLEAR,
+                fflags,
+                data: 0,
+                udata: std::ptr::null_mut(),
+            };
+            let changes = [
+                add(
+                    opened.as_raw_fd(),
+                    libc::EVFILT_VNODE,
+                    libc::NOTE_WRITE | libc::NOTE_DELETE | libc::NOTE_RENAME | libc::NOTE_REVOKE,
+                ),
+                add(self.woken.as_raw_fd(), libc::EVFILT_READ, 0),
+            ];
+            // SAFETY: two filled events in, none out.
+            let rc = unsafe {
+                libc::kevent(
+                    queue.as_raw_fd(),
+                    changes.as_ptr(),
+                    changes.len() as libc::c_int,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            if rc < 0 {
+                return false;
+            }
+            self.opened = Some(opened);
+            self.folder = Some(queue);
+            true
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+        pub fn arm(&mut self, _dir: &Path) -> bool {
+            false
+        }
+
+        /// Until the app wakes the thread, the folder changes (when `folder` is asked for), or
+        /// `limit` passes: whether the folder changed.
+        #[cfg(not(target_os = "macos"))]
+        pub fn wait(&mut self, limit: Duration, folder: bool) -> bool {
+            let folder = self.folder.as_ref().filter(|_| folder);
+            let mut fds = [
+                poll_in(self.woken.as_raw_fd()),
+                // A negative descriptor is passed over.
+                poll_in(folder.map_or(-1, |f| f.as_raw_fd())),
+            ];
+            // SAFETY: two filled entries.
+            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis(limit)) };
+            self.drain_wake();
+            let changed = fds[1].revents != 0;
+            if changed && let Some(f) = &self.folder {
+                let mut buf = [0u8; 4096];
+                // SAFETY: a non-blocking descriptor, a buffer of the length given.
+                while unsafe { libc::read(f.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 {
+                }
+            }
+            changed
+        }
+
+        #[cfg(target_os = "macos")]
+        pub fn wait(&mut self, limit: Duration, folder: bool) -> bool {
+            let Some(queue) = self.folder.as_ref().filter(|_| folder) else {
+                let mut fd = poll_in(self.woken.as_raw_fd());
+                // SAFETY: one filled entry.
+                unsafe { libc::poll(&mut fd, 1, millis(limit)) };
+                self.drain_wake();
+                return false;
+            };
+            let limit = libc::timespec {
+                tv_sec: limit.as_secs().min(86_400) as libc::time_t,
+                tv_nsec: limit.subsec_nanos() as libc::c_long,
+            };
+            // SAFETY: a plain C struct, all zeros a valid value.
+            let mut out: [libc::kevent; 2] = unsafe { std::mem::zeroed() };
+            // SAFETY: nothing in, room for two events out, a filled timeout.
+            let n = unsafe {
+                libc::kevent(
+                    queue.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    out.as_mut_ptr(),
+                    out.len() as libc::c_int,
+                    &limit,
+                )
+            };
+            self.drain_wake();
+            out.iter()
+                .take(n.max(0) as usize)
+                .any(|e| e.filter == libc::EVFILT_VNODE)
+        }
+
+        fn drain_wake(&mut self) {
+            let mut buf = [0u8; 64];
+            while matches!((&self.woken).read(&mut buf), Ok(n) if n > 0) {}
+        }
+    }
+
+    fn poll_in(fd: i32) -> libc::pollfd {
+        libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        }
+    }
+
+    /// Rounded up: a wait of less than a millisecond isn't a turn of the loop for nothing.
+    fn millis(limit: Duration) -> libc::c_int {
+        limit.as_micros().div_ceil(1000).min(86_400_000) as libc::c_int
+    }
+
+    /// Whether `path` is on a network file system (NFS, SMB, AFS, Ceph, 9P, FUSE as sshfs is,
+    /// a virtual machine's shared folder): inotify there tells only this computer's changes.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn network(path: &std::ffi::CStr) -> bool {
+        const KINDS: [u32; 9] = [
+            0x6969,      // NFS
+            0x517b,      // SMB
+            0xff53_4d42, // CIFS
+            0xfe53_4d42, // SMB 2 and 3
+            0x5346_414f, // AFS
+            0x00c3_6400, // Ceph
+            0x0102_1997, // 9P
+            0x6573_5546, // FUSE
+            0x786f_4256, // VirtualBox's shared folders
+        ];
+        // SAFETY: a plain C struct, all zeros a valid value.
+        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: a NUL-terminated path and a struct to fill.
+        if unsafe { libc::statfs(path.as_ptr(), &mut st) } != 0 {
+            return true;
+        }
+        // Its type differs by system and C library; the kinds are 32 bits.
+        KINDS.contains(&(st.f_type as u32))
     }
 }
