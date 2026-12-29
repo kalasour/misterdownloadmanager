@@ -986,5 +986,17 @@
   },
   "popup_video_qualities": {
     "message": "Video na tejto stránke"
+  },
+  "popup_media_refresh": {
+    "message": "Refresh links",
+    "description": "button in the toolbar popup over Media on this page: drop recorded streams and re-collect the current tab's links without reloading; short"
+  },
+  "popup_media_refresh_done": {
+    "message": "Links refreshed.",
+    "description": "status under Media on this page after Refresh links finishes"
+  },
+  "video_refresh_link": {
+    "message": "Refresh video link",
+    "description": "item in the Download video button's menu under Download best: re-collect the stream URL after ad-gated players load the real one; short"
   }
 }

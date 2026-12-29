@@ -188,49 +188,59 @@ None.
 
 ---
 
-## 4. Ad-gated players: newest stream after unlock (no page refresh)
+## 4. Ad-gated players: newest stream after unlock + Refresh links
 
 ### What it does
-Some embedded players (VOE / voe.sx and mirrors, and similar ad-gated hosts) do not give the real
-content URL at first. They load a placeholder or ad stream; after the user opens ads in new tabs
-a few times (or presses play), they fetch the real HLS `.m3u8` / `.mp4`. Upstream remembered the
-**first** stream each frame loaded (`streamOf`), so the floating Download video button, quality
-menu, right-click Download video, and the popup's media list kept the old URL until a refresh.
+Some embedded players (VOE / voe.sx and mirrors such as `brittanytotalunder.com`, often in a
+cross-origin iframe on a host site) do not give the real content URL at first. They load a
+placeholder or ad stream; after the user opens ads in new tabs (or presses play), they fetch the
+real HLS `.m3u8` / `.mp4`. Upstream remembered the **first** stream each frame loaded, and the
+real request is often attributed to a **different frameId** than the player iframe, so the button
+kept the old URL until a page refresh.
 
 The fork:
-- **`STREAM_REPLACE_MS` (1500):** streams for the same frame within ~1.5s of the first count as one
-  burst — the first still wins (upstream multi-player / master+variants behaviour, #3244). A
-  stream that arrives later for that frame supersedes it for `streamOf` / `streamFor` /
-  `videoTarget` and the blob/MediaSource right-click path.
-- **`capMedia`:** keeps each frame's first and newest stream when trimming the tab list.
-- **`mediaList`:** lists streams newest first (then non-stream files in order seen) so the real
-  link is at the top for manual pick; older streams stay listed.
-- **`video.js` `onLoadStart`:** clears the short-lived `pageStream` / `pageStreamAt` cache so a
-  player that reloads after ads does not reuse a stale scraped link.
+- **`STREAM_REPLACE_MS` (1500) / `streamChoice` / `streamOf`:** same-frame burst → first wins
+  (#3244); later unlock → newest. **Cross-frame:** if the tab's newest stream arrived more than
+  `STREAM_REPLACE_MS` after this frame's choice, prefer the tab's (VOE iframe vs top-frame fetch).
+- **`streamOver`:** when several players / duration matching runs, also considers other frames and
+  prefers a newer same-length match after unlock.
+- **`capMedia` / `mediaList`:** keep first+newest per frame; list streams newest first.
+- **`video.js`:** clear `pageStreamAt` on `loadstart`; `__mdmClearMediaCaches` for refresh.
+- **Refresh links (manual):** popup button `popup_media_refresh` and menu item **Refresh video
+  link** (`video_refresh_link`, under Download best). `mediaRefresh` / `collectFrameMedia` clear
+  the tab's recorded media, clear content-script caches, re-read `performance` resources,
+  `<video>`/`<source>`, and scraped `.m3u8`/`.mpd` in all frames, then refresh the list / look-up.
 
 ### Commits
 - 50086d1b9 Prefer newest stream after ad-gated unlock; media list newest first
+- (this commit) Cross-frame newest + Refresh links (popup and video menu)
 
 ### Files, functions and fields
-- `extension/background.js`: `STREAM_REPLACE_MS`, `streamOf`, `capMedia`, `mediaList`.
-- `extension/video.js`: `onLoadStart` clears `pageStreamAt`.
-- `tools/extension/test.mjs`: "streams: newest after unlock; first in burst; media list newest first".
+- `extension/background.js`: `STREAM_REPLACE_MS`, `streamChoice`, `streamOf`, `streamOver`,
+  `capMedia`, `mediaList`, `collectFrameMedia`, `mediaRefresh`; messages `media-refresh`.
+- `extension/video.js`: `onLoadStart`, `__mdmClearMediaCaches`, menu `data-act="refresh"`.
+- `extension/popup.html` / `popup.js` / `popup.css`: Refresh links button.
+- `extension/_locales/*/messages.json`: `popup_media_refresh`, `popup_media_refresh_done`,
+  `video_refresh_link`.
+- `tools/extension/test.mjs`: unlock, burst, list order, cross-frame, refresh re-collect.
 
 ### New dependencies
 None.
 
 ### Tests that guard it
-- `tools/extension/test.mjs`: the fork block above (button, right-click, burst, popup order).
+- `tools/extension/test.mjs`: newest after unlock; first in burst; media list newest first;
+  cross-frame unlock; Refresh links resets and re-collects; #3244 unchanged.
 
 ### How to verify after an upstream merge
-- [ ] `grep -n 'STREAM_REPLACE_MS\|function streamOf' extension/background.js` still shows the
-  threshold and burst-vs-unlock logic (not only `list.find` for the first stream).
-- [ ] `grep -n 'pageStreamAt = { t: 0' extension/video.js` shows the clear in `onLoadStart`.
-- [ ] `grep -n 'streamRows\|newest first' extension/background.js` shows `mediaList` ordering.
+- [ ] `grep -n 'STREAM_REPLACE_MS\|streamChoice\|cross-frame' extension/background.js` shows
+  burst-vs-unlock and tab-wide fallback.
+- [ ] `grep -n 'mediaRefresh\|collectFrameMedia\|media-refresh' extension/background.js`.
+- [ ] `grep -n 'data-act="refresh"\|video_refresh_link\|__mdmClearMediaCaches' extension/video.js`.
+- [ ] `grep -n 'media-refresh\|popup_media_refresh' extension/popup.html extension/popup.js`.
 - [ ] Check whether upstream fixed the same bug; if so, compare and drop or rebase ours.
-- [ ] `node tools/extension/test.mjs` passes (includes the ad-gated unlock checks and #3244).
-- [ ] Manual: on a VOE (or similar) embed, unlock the real stream without refreshing; the button /
-  right-click / Media on this page use the real `.m3u8`, with the newest at the top of the list.
+- [ ] `node tools/extension/test.mjs` passes.
+- [ ] Manual: VOE/mirror embed after ads — auto newest or **Refresh video link** / **Refresh
+  links** without reloading the page; menu header updates; Media list newest first.
 
 ---
 

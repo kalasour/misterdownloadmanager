@@ -265,6 +265,16 @@ function fakeApi({
           if (!frames) throw new Error("Cannot access contents of the page");
           return Object.entries(frames).map(([frameId, result]) => ({ frameId: Number(frameId), result }));
         }
+        if (func && func.name === "collectFrameMedia") {
+          if (!frames) throw new Error("Cannot access contents of the page");
+          // Optional per-frame `collect` list for Refresh links tests; else empty.
+          return Object.entries(frames).map(([frameId, result]) => ({
+            frameId: Number(frameId),
+            result: { href: (result && result.href) || "", urls: (result && result.collect) || [] },
+          }));
+        }
+        // media-refresh's cache-clear inject (anonymous) or other helpers.
+        if (func && !func.name) return [{ frameId: 0, result: true }];
         return func ? [{ result: pageLinks }] : [];
       },
     },
@@ -2643,6 +2653,129 @@ const MPD = (protect) => `<?xml version="1.0"?>
   assert.ok(hls.includes(AD), "media list: older stream still listed for manual pick");
   assert.ok(hls.indexOf(REAL) < hls.indexOf(AD), "media list: real before placeholder");
   ok("streams: newest after unlock; first in burst; media list newest first");
+}
+// Fork: VOE-style cross-frame — placeholder in the player iframe, real manifest attributed to
+// another frameId (top page or worker). Button in the iframe must still get the newest.
+{
+  const AD = "https://cdn.ad.test/pre/master.m3u8";
+  const REAL = "https://cdn.stream.test/v/real/master.m3u8";
+  served = {
+    [AD]: { body: "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=640x360\n360.m3u8\n" },
+    [REAL]: { body: "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\n720p.m3u8\n" },
+  };
+  const frames = {
+    0: { href: "https://supjav.test/watch/1", players: [] },
+    2: { href: "https://brittanytotalunder.com/e/1", players: [{ src: "blob:https://brittanytotalunder.com/1", w: 1280, h: 720, duration: 7377, drm: false }] },
+  };
+  const tabs = { 12: { id: 12, url: "https://supjav.test/watch/1", title: "Watch IPZZ-948" } };
+  const { api, calls, listeners } = fakeApi({ firefox: false, frames, tabs });
+  load(api, false);
+  listeners.responseStarted({ tabId: 12, frameId: 2, url: AD, responseHeaders: [{ name: "Content-Type", value: "application/vnd.apple.mpegurl" }] });
+  await settle();
+  const sender = { id: "ours", url: "https://brittanytotalunder.com/e/1", frameId: 2, tab: { id: 12, url: "https://supjav.test/watch/1", title: "Watch IPZZ-948" } };
+  const send = (m) => new Promise((r) => listeners.message(m, sender, r));
+  await send({ type: "video", src: "" });
+  assert.equal(natives(calls).filter((m) => m.video).pop().src, AD, "iframe still on placeholder");
+  await new Promise((r) => setTimeout(r, 1600));
+  // Real stream recorded under the top frame (cross-origin / attribution quirk).
+  listeners.responseStarted({ tabId: 12, frameId: 0, url: REAL, responseHeaders: [{ name: "Content-Type", value: "application/vnd.apple.mpegurl" }] });
+  await settle();
+  await send({ type: "video", src: "" });
+  assert.equal(natives(calls).filter((m) => m.video).pop().src, REAL, "cross-frame: tab's newer stream wins for the iframe button");
+  ok("streams: cross-frame unlock prefers the tab's newest stream");
+}
+// Fork: streamOver with known length (2:02:57) across frames — newer same-length match wins.
+{
+  const AD = "https://cdn.ad.test/pre/media.m3u8";
+  const REAL = "https://cdn.stream.test/v/real/media.m3u8";
+  const mediaBody = (seg) => `#EXTM3U\n#EXT-X-TARGETDURATION:7377\n#EXTINF:7377.0,\n${seg}\n#EXT-X-ENDLIST\n`;
+  served = { [AD]: { body: mediaBody("a.ts") }, [REAL]: { body: mediaBody("b.ts") } };
+  const frames = {
+    0: { href: "https://supjav.test/watch/1", players: [] },
+    2: {
+      href: "https://brittanytotalunder.com/e/1",
+      players: [{ src: "blob:https://brittanytotalunder.com/1", w: 1280, h: 720, duration: 7377, drm: false }],
+    },
+  };
+  const tabs = { 14: { id: 14, url: "https://supjav.test/watch/1", title: "Watch IPZZ-948" } };
+  const { api, calls, listeners } = fakeApi({
+    firefox: false,
+    frames,
+    tabs,
+    rules: { videoLookup: true },
+    lookup: () => ({ ok: true, lookup: { state: "pending", token: "t1" } }),
+  });
+  load(api, false);
+  listeners.responseStarted({ tabId: 14, frameId: 2, url: AD, responseHeaders: [{ name: "Content-Type", value: "application/vnd.apple.mpegurl" }] });
+  await settle();
+  await new Promise((r) => setTimeout(r, 1600));
+  listeners.responseStarted({ tabId: 14, frameId: 0, url: REAL, responseHeaders: [{ name: "Content-Type", value: "application/vnd.apple.mpegurl" }] });
+  await settle();
+  const sender = {
+    id: "ours",
+    url: "https://brittanytotalunder.com/e/1",
+    frameId: 2,
+    tab: { id: 14, url: "https://supjav.test/watch/1", title: "Watch IPZZ-948" },
+  };
+  const ask = (m) => new Promise((r) => listeners.message(m, sender, (x) => r(JSON.parse(JSON.stringify(x)))));
+  const over = { duration: 7377, height: 720, alone: false };
+  assert.equal((await ask({ type: "video-lookup", url: "https://brittanytotalunder.com/e/1", title: "Watch IPZZ-948", over })).show, REAL, "streamOver: cross-frame same length prefers the newer stream");
+  assert.equal((await ask({ type: "video", src: "", over })).ok, true);
+  assert.equal(natives(calls).filter((m) => m.video).pop().src, REAL, "streamOver path on download too");
+  ok("streams: streamOver cross-frame duration match prefers newest");
+}
+// Fork: Refresh links clears the tab's media and re-collects from frames.
+{
+  const OLD = "https://cdn.old.test/a.m3u8";
+  const NEW = "https://cdn.new.test/b.m3u8";
+  served = {
+    [OLD]: { body: "#EXTM3U\n#EXT-X-ENDLIST\n" },
+    [NEW]: { body: "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1280x720\nhd.m3u8\n" },
+  };
+  const frames = {
+    2: {
+      href: "https://voe.test/e/2",
+      players: [{ src: "blob:https://voe.test/2", w: 0, h: 0, duration: 0, drm: false }],
+      collect: [
+        { url: OLD, kind: "hls", t: 10 },
+        { url: NEW, kind: "hls", t: 5000 },
+      ],
+    },
+  };
+  const tabs = { 13: { id: 13, url: "https://watch.test/ep/2", title: "Ep 2" } };
+  const { api, calls, listeners } = fakeApi({ firefox: false, frames, tabs });
+  load(api, false);
+  listeners.responseStarted({ tabId: 13, frameId: 2, url: OLD, responseHeaders: [{ name: "Content-Type", value: "application/vnd.apple.mpegurl" }] });
+  await settle();
+  const before = await popupAsk(listeners, { type: "media", tab: 13 });
+  assert.deepEqual(
+    before.media.filter((m) => m.kind === "hls").map((m) => m.url),
+    [OLD],
+    "only the old stream before refresh",
+  );
+  const refreshed = await popupAsk(listeners, { type: "media-refresh", tab: 13 });
+  assert.equal(refreshed.ok, true);
+  assert.deepEqual(
+    refreshed.media.filter((m) => m.kind === "hls").map((m) => m.url),
+    [NEW, OLD],
+    "refresh re-collects; newest first",
+  );
+  const sender = { id: "ours", url: "https://voe.test/e/2", frameId: 2, tab: { id: 13, url: "https://watch.test/ep/2", title: "Ep 2" } };
+  await new Promise((r) => listeners.message({ type: "video", src: "" }, sender, r));
+  assert.equal(natives(calls).filter((m) => m.video).pop().src, NEW, "after refresh the button uses the newest collected stream");
+  ok("streams: Refresh links resets and re-collects");
+}
+// Fork: Refresh video link sits under Download best in the floating menu; popup keeps Refresh links.
+{
+  const videoSrc = readText("../../extension/video.js");
+  const popupHtml = readText("../../extension/popup.html");
+  assert.ok(
+    /rows[\s\S]*?data-act="refresh"[\s\S]*?data-act="window"/.test(videoSrc),
+    "Refresh video link is between the quality rows and All qualities",
+  );
+  assert.ok(videoSrc.includes("video_refresh_link") && videoSrc.includes('act === "refresh"'), "menu wires Refresh video link");
+  assert.ok(popupHtml.includes('id="media-refresh"') && popupHtml.includes("popup_media_refresh"), "popup keeps Refresh links");
+  ok("streams: Refresh video link menu placement and popup button");
 }
 {
   // #900: what the browser sent with a stream (its Referer, Origin and Cookie; Chromium shows

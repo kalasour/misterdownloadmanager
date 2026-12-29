@@ -450,10 +450,7 @@ function said(text, bad) {
   p.classList.toggle("bad", Boolean(bad));
 }
 
-async function showMedia(tab, connected) {
-  const r = await ask({ type: "media", tab: tab.id });
-  const list = (r && r.media) || [];
-  const kept = Boolean(r && r.keptOff);
+function paintMediaList(tab, list, connected, kept, streamed) {
   $("media").hidden = false;
   // Its count on the tab, so the list is found from Downloads.
   const pill = $("tab-media");
@@ -463,8 +460,8 @@ async function showMedia(tab, connected) {
   // to do), the player streams pieces no address names (said above a page's own short sounds,
   // #3572), or the page hasn't loaded any yet.
   const none = $("media-none");
-  none.hidden = list.length > 0 && !kept && !(r && r.streamed);
-  none.textContent = t(kept ? "popup_media_store" : r && r.streamed ? "popup_media_streamed" : "popup_media_none");
+  none.hidden = list.length > 0 && !kept && !streamed;
+  none.textContent = t(kept ? "popup_media_store" : streamed ? "popup_media_streamed" : "popup_media_none");
   $("help").href = kept ? `${HELP}#store-youtube` : HELP;
   const ul = $("media-list");
   ul.replaceChildren();
@@ -510,6 +507,31 @@ async function showMedia(tab, connected) {
     ul.append(li);
   }
 }
+
+async function showMedia(tab, connected) {
+  const r = await ask({ type: "media", tab: tab.id });
+  const list = (r && r.media) || [];
+  paintMediaList(tab, list, connected, Boolean(r && r.keptOff), Boolean(r && r.streamed));
+}
+
+// Fork: drop recorded streams and re-collect from every frame without reloading the page.
+const mediaRefreshBtn = $("media-refresh");
+mediaRefreshBtn.addEventListener("click", async () => {
+  const tab = await currentTab();
+  if (!tab || !Number.isInteger(tab.id)) return;
+  const s = await ask({ type: "state" });
+  mediaRefreshBtn.disabled = true;
+  said("");
+  const r = await ask({ type: "media-refresh", tab: tab.id });
+  if (r && r.ok) {
+    const full = await ask({ type: "media", tab: tab.id });
+    paintMediaList(tab, (r.media || (full && full.media) || []), Boolean(s && s.connected), Boolean(full && full.keptOff), Boolean(full && full.streamed));
+    said(t("popup_media_refresh_done"));
+  } else {
+    said(t("video_failed"), true);
+  }
+  mediaRefreshBtn.disabled = false;
+});
 
 // This applies to files chosen in the media list, not ordinary browser downloads or streams.
 const mediaTitleName = $("media-title-name");

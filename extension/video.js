@@ -75,6 +75,7 @@
     video_original: "original",
     video_compatible: "Most compatible",
     video_download_best: "Download best",
+    video_refresh_link: "Refresh video link",
     video_all_qualities: "All qualities and subtitles...",
     video_part: "Download a part from here...",
     video_subs_only: "Subtitles only",
@@ -1621,6 +1622,7 @@ button:focus-visible { outline: none; }
   <div class="filters" hidden></div>
   <div class="note" role="status" hidden></div>
   <div class="rows" role="group"></div>
+  <button role="menuitem" data-act="refresh"><span class="mi"><svg viewBox="0 0 16 16" ${ICON} stroke-width="1.4"><path d="M3.2 8a4.8 4.8 0 0 1 8.2-3.3M12.8 8a4.8 4.8 0 0 1-8.2 3.3"/><path d="M11.2 2.8V4.9h2.1M4.8 13.2v-2.1H2.7"/></svg></span><span></span></button>
   <div class="hr"></div>
   <button role="menuitem" data-act="window"><span class="mi"><svg viewBox="0 0 16 16" ${ICON} stroke-width="1.4"><path d="M2.5 4h11M2.5 8h11M2.5 12h7"/></svg></span><span></span></button>
   <button role="menuitem" data-act="part"><span class="mi"><svg viewBox="0 0 16 16" ${ICON} stroke-width="1.4"><path d="M3.5 2.5v11M12.5 2.5v11M3.5 8h9M6 6l-2.5 2L6 10M10 6l2.5 2L10 10"/></svg></span><span></span></button>
@@ -1658,6 +1660,7 @@ button:focus-visible { outline: none; }
   closeX.title = t("video_hide_here");
   closeX.setAttribute("aria-label", t("video_hide_here"));
   menu.setAttribute("aria-label", idleLabel);
+  item("refresh").lastElementChild.textContent = t("video_refresh_link");
   item("window").lastElementChild.textContent = t("video_all_qualities");
   item("part").lastElementChild.textContent = t("video_part");
   item("subs").lastElementChild.textContent = t("video_subs_only");
@@ -2160,6 +2163,13 @@ button:focus-visible { outline: none; }
       // address the page wrote earlier; pageStream is re-read on the next look-up.
       pageStreamAt = { t: 0, href: "", url: "" };
     }
+  };
+
+  // Fork: background Refresh links asks every frame to drop look-up / pageStream memos.
+  globalThis.__mdmClearMediaCaches = () => {
+    pageStreamAt = { t: 0, href: "", url: "" };
+    current = null;
+    looks.clear();
   };
 
   // An element's shadow root, closed ones too: a player built as a web component may close its
@@ -3602,6 +3612,25 @@ button:focus-visible { outline: none; }
   });
 
   async function run(act) {
+    // Fork: drop recorded streams, re-collect, re-look-up; keep the menu open with a fresh header.
+    if (act === "refresh") {
+      globalThis.__mdmClearMediaCaches?.();
+      await send({ type: "media-refresh" });
+      if (video && video.isConnected) {
+        const c = describeNow(video);
+        current = c;
+        if (c && c.key) looks.delete(c.key);
+        // byUser: force a new look even if a prior one looked usable; await so the header
+        // (title / duration / host) updates while the menu stays open.
+        const l = startLook(c, true);
+        fillMenu();
+        if (l && l.done) await l.done;
+        if (menuOpen) fillMenu();
+      } else {
+        fillMenu();
+      }
+      return;
+    }
     if (act === "window") return download(null, true);
     // #1662: the app's window with Part ticked, From where the video is now.
     if (act === "part") return download(null, true, partFrom(mediaOf(video)));

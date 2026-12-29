@@ -2057,25 +2057,17 @@ const mediaBack = session
       .catch(() => {})
   : Promise.resolve();
 
-// The stream a frame's player loaded: its first in a load burst (within STREAM_REPLACE_MS), else a
-// later independent one after an ad-gated unlock. A master still stands for its own variants.
-function streamOf(sender) {
-  const all = ((sender.tab && media.get(sender.tab.id)) || { items: [] }).items.filter(isStream);
-  // A playlist read as trick-play (I-frames only) is a player's hover preview, never the video:
-  // with nothing else there, no stream is known.
-  const list = all.filter((s) => !(s.info && s.info.frames));
-  const framed = list.filter((s) => s.frameId === sender.frameId);
-  const pickFrom = framed.length ? framed : list;
+// Pick the stream URL from `pickFrom` (order seen): first in a burst, else newest after
+// STREAM_REPLACE_MS; promote a master that names the pick. `all` is the tab's streams for master lookup.
+function streamChoice(pickFrom, all) {
   if (!pickFrom.length) return "";
   const first = pickFrom[0];
   const latest = pickFrom[pickFrom.length - 1];
   // Same burst (several players, or master then variants): the first, as before. Later unlock: newest.
   const chosen = latest !== first && (latest.at || 0) - (first.at || 0) > STREAM_REPLACE_MS ? latest : first;
   const p = pathOf(chosen.url);
-  // The master playlist that names it stands for it (every quality); another one is another video's.
-  const master = list.find((s) => s !== chosen && s.info && !s.info.failed && s.info.children.includes(p));
+  const master = all.find((s) => s !== chosen && s.info && !s.info.failed && s.info.children.includes(p));
   if (master) return master.url;
-  // Same burst: the first stream is enough (unread variants stay under it via order seen).
   if (chosen === first) return chosen.url;
   // After unlock: unread, prefer an earlier same-folder manifest from the unlock burst (new master).
   const folderMaster = pickFrom.find((s) => {
@@ -2085,6 +2077,26 @@ function streamOf(sender) {
     return folder && pathOf(s.url) !== p && p.startsWith(folder);
   });
   return (folderMaster || chosen).url;
+}
+
+// The stream for the button / right-click: this frame's first in a burst, else a later unlock;
+// when the real manifest was attributed to another frame (cross-origin VOE iframe vs top page
+// fetches), prefer the tab's newest if it arrived after STREAM_REPLACE_MS.
+function streamOf(sender) {
+  const all = ((sender.tab && media.get(sender.tab.id)) || { items: [] }).items.filter(isStream);
+  // A playlist read as trick-play (I-frames only) is a player's hover preview, never the video:
+  // with nothing else there, no stream is known.
+  const list = all.filter((s) => !(s.info && s.info.frames));
+  const framed = list.filter((s) => s.frameId === sender.frameId);
+  const frameUrl = streamChoice(framed.length ? framed : list, list);
+  if (!framed.length || !frameUrl) return frameUrl;
+  const tabUrl = streamChoice(list, list);
+  if (!tabUrl || tabUrl === frameUrl) return frameUrl;
+  const frameAt = (list.find((s) => s.url === frameUrl) || {}).at || 0;
+  const tabAt = (list.find((s) => s.url === tabUrl) || {}).at || 0;
+  // Cross-frame unlock: real stream landed under another frameId after the placeholder.
+  if (tabAt - frameAt > STREAM_REPLACE_MS) return tabUrl;
+  return frameUrl;
 }
 
 // How many playlists `streamFor` reads at most to find one that is no preview.
@@ -2222,6 +2234,104 @@ function mediaElements() {
     drm: Boolean(v.mediaKeys),
   }));
   return { href: location.href, players };
+}
+
+// Run in each frame for "Refresh links": manifests and media already loaded (performance timeline,
+// <video>/<audio> currentSrc and <source>, and stream addresses written into the page), without
+// reloading. `t` is performance startTime (ms since navigation) when known, else 0.
+function collectFrameMedia() {
+  const STREAM = /\.(m3u8|mpd)(?:[?#]|$)/i;
+  const FILE = /\.(mp4|m4v|webm|mkv|mov|avi|mp3|m4a|aac|ogg|oga|opus|flac|wav)(?:[?#]|$)/i;
+  const AUDIO = /\.(mp3|m4a|aac|oga|ogg|opus|flac|wav)(?:[?#]|$)/i;
+  const seen = new Set();
+  const urls = [];
+  const push = (raw, t) => {
+    if (!raw || typeof raw !== "string") return;
+    const url = raw.replace(/\\+$/, "").replace(/\\\//g, "/").replace(/\\u0026|&amp;/gi, "&");
+    if (!/^https?:/i.test(url) || url.length > 8192 || seen.has(url)) return;
+    let kind = "";
+    if (STREAM.test(url)) kind = /\.mpd(?:[?#]|$)/i.test(url) ? "dash" : "hls";
+    else if (FILE.test(url)) kind = AUDIO.test(url) ? "audio" : "video";
+    else return;
+    seen.add(url);
+    urls.push({ url, kind, t: Number(t) || 0 });
+  };
+  try {
+    for (const e of performance.getEntriesByType("resource") || []) push(e.name, e.startTime);
+  } catch {
+    // Some frames refuse performance reads.
+  }
+  for (const v of document.querySelectorAll("video, audio, source")) {
+    push(v.currentSrc || (v.getAttribute && v.getAttribute("src")) || "", 0);
+  }
+  try {
+    const text = [...document.querySelectorAll("script, video, source, [data-src], [data-hls], [data-video], [data-setup], [data-config]")]
+      .flatMap((e) => (e.localName === "script" ? [e.textContent] : [...(e.attributes || [])].map((a) => a.value)))
+      .join("\n");
+    for (const m of text.matchAll(/https?:\\?\/\\?\/[^"'\s<>]+?\.(?:m3u8|mpd)[^"'\s<>]*/gi)) push(m[0], 0);
+  } catch {
+    // A page the script can't read.
+  }
+  return { href: location.href, urls };
+}
+
+// Clear the tab's recorded media and re-collect from every frame (Refresh links / Refresh video link).
+async function mediaRefresh(tabId) {
+  await mediaBack;
+  const prev = media.get(tabId);
+  const page = prev && prev.page;
+  const ranged = prev && prev.ranged;
+  media.set(tabId, { page: page || null, items: [], ...(ranged ? { ranged } : {}) });
+  keepMedia();
+  try {
+    await withTimeout(
+      ext.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        func: () => {
+          try {
+            if (typeof globalThis.__mdmClearMediaCaches === "function") globalThis.__mdmClearMediaCaches();
+          } catch {
+            // Frame without the video button.
+          }
+          return true;
+        },
+      }),
+      3000,
+    );
+  } catch {
+    // No access to some frames.
+  }
+  let found = [];
+  try {
+    found = await withTimeout(ext.scripting.executeScript({ target: { tabId, allFrames: true }, func: collectFrameMedia }), 5000);
+  } catch {
+    found = [];
+  }
+  const base = Date.now();
+  const mimeOf = (kind) =>
+    ({ hls: "application/vnd.apple.mpegurl", dash: "application/dash+xml", video: "video/mp4", audio: "audio/mpeg" })[kind] || "application/octet-stream";
+  for (const f of found || []) {
+    if (!f || !f.result || !Array.isArray(f.result.urls)) continue;
+    const frameId = f.frameId || 0;
+    // Sort by performance time so later-loaded real streams get a later `at`.
+    const rows = [...f.result.urls].sort((a, b) => (a.t || 0) - (b.t || 0));
+    for (const row of rows) {
+      const d = {
+        tabId,
+        frameId,
+        url: row.url,
+        statusCode: 200,
+        type: "xmlhttprequest",
+        responseHeaders: [{ name: "Content-Type", value: mimeOf(row.kind) }],
+      };
+      noteMedia(d, { kind: row.kind, mime: mimeOf(row.kind), size: 0 }, null);
+      const tab = media.get(tabId);
+      const it = tab && tab.items.find((x) => x.url === row.url);
+      if (it) it.at = base + Math.floor(row.t || 0);
+    }
+  }
+  keepMedia();
+  return mediaList(tabId);
 }
 
 // Whether a player in the tab plays from a blob: (a MediaSource fed by the page).
@@ -2683,19 +2793,52 @@ function playerFacts(m) {
 // The stream of the video the button is over, on a page with several players (#3244: an X post and
 // the one it quotes, one frame, the quoted video's stream loaded first): the one as long as it
 // (`over`: video.js playedFacts). "" with one player or one stream, or when no length or more than
-// one says it: `streamFor`'s then, as before.
+// one says it: `streamFor`'s then, as before. Also considers other frames when a later stream of
+// the same length arrived there (VOE mirror iframe vs fetches attributed elsewhere).
 async function streamOver(over, sender) {
   const tabId = sender.tab && sender.tab.id;
   const frameId = sender.frameId || 0;
   const tab = media.get(tabId);
   if (!over || over.alone !== false || !tab) return "";
-  if (tab.items.filter((it) => it.frameId === frameId && isStream(it)).length < 2) return "";
-  await readStreams(tab, frameId);
+  const streamItems = tab.items.filter(isStream);
+  if (streamItems.filter((it) => it.frameId === frameId).length < 2 && streamItems.every((it) => it.frameId === frameId)) return "";
+  const frameIds = [...new Set(streamItems.map((it) => it.frameId))];
+  await Promise.all(frameIds.map((id) => readStreams(tab, id)));
   if (media.get(tabId) !== tab) return "";
   keepMedia();
   const v = playerFacts(over);
-  const { pick } = playedChoice(playedCandidates(tab, frameId).filter((c) => c.stream), v);
-  return pick && pick.duration > 0 && v.duration > 0 ? pick.url : "";
+  const framePick = playedChoice(playedCandidates(tab, frameId).filter((c) => c.stream), v);
+  let url = framePick.pick && framePick.pick.duration > 0 && v.duration > 0 ? framePick.pick.url : "";
+  if (frameIds.length < 2 || !(v.duration > 0)) return url;
+  // Tab-wide: same length on another frame, prefer the newer match after an unlock.
+  const seen = new Set();
+  const tabCands = [];
+  for (const id of frameIds) {
+    for (const c of playedCandidates(tab, id).filter((x) => x.stream)) {
+      if (seen.has(c.url)) continue;
+      seen.add(c.url);
+      tabCands.push(c);
+    }
+  }
+  const tabPick = playedChoice(tabCands, v);
+  if (tabPick.pick && tabPick.pick.duration > 0) {
+    if (!url) return tabPick.pick.url;
+    if (tabPick.pick.url === url) return url;
+    if ((tabPick.pick.at || 0) - (framePick.pick.at || 0) > STREAM_REPLACE_MS) return tabPick.pick.url;
+    return url;
+  }
+  // Several same-length matches across frames (no unique height): after unlock, the newest.
+  // Within one burst (#3244) the gap is under STREAM_REPLACE_MS — leave the frame's pick.
+  if (tabPick.several && v.duration > 0) {
+    const tol = Math.max(1, v.duration * 0.03);
+    const sure = tabCands.filter((c) => !c.drm && c.duration > 0 && Math.abs(c.duration - v.duration) <= tol);
+    if (sure.length >= 2) {
+      const newest = sure.reduce((a, b) => ((a.at || 0) >= (b.at || 0) ? a : b));
+      const baseAt = (framePick.pick && framePick.pick.at) || Math.min(...sure.map((c) => c.at || 0));
+      if ((newest.at || 0) - baseAt > STREAM_REPLACE_MS) return newest.url;
+    }
+  }
+  return url;
 }
 
 // The button's question when the page's look-up found nothing (video.js playedLook): what the
@@ -5353,6 +5496,11 @@ async function pageMessage(m, sender) {
     const reply = await native({ hideSite: host });
     return { ok: Boolean(reply.ok) };
   }
+  // Fork: Refresh video link from the floating button's menu (sender's tab).
+  if (m.type === "media-refresh" && Number.isInteger(tab.id)) {
+    const list = await mediaRefresh(tab.id);
+    return { ok: true, media: list };
+  }
   if (m.type === "options") return { ok: Boolean((await native({ openOptions: true })).ok) };
   return { ok: false };
 }
@@ -5426,6 +5574,11 @@ async function popupMessage(m) {
       // A page's own short sounds listed alone (#3572, MDM's minimum at 0) don't stand for it.
       streamed: list.every((x) => x.small) && (await playsStream(m.tab)),
     };
+  }
+  // Fork: drop the tab's recorded streams and re-collect from every frame (Refresh links).
+  if (m.type === "media-refresh" && Number.isInteger(m.tab)) {
+    const list = await mediaRefresh(m.tab);
+    return { ok: true, media: list };
   }
   if (m.type === "media-download" && Number.isInteger(m.tab) && typeof m.url === "string") {
     const reply = await mediaDownload(m.tab, m.url);
