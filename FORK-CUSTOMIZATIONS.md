@@ -23,7 +23,7 @@ here, update this file in the same commit.
 | 1 | HLS segments disguised as images (fake PNG/JPEG headers) are repaired | tools crate, labserver | ab96b24e, 44af6b35, 6581dede, merge of v0.6.0 |
 | 2 | Videos from embedded players: tab title as the name, the tab's page saved and shown | extension, nmhost, ipc, app | 32987e5a, f378a289, d46c672c, merge of v0.6.0 |
 | 3 | Streams from the toolbar's media list and right-clicked .m3u8 links also keep the tab's page | extension, nmhost/app tests | 643e23b8, merge of v0.6.0 |
-| 4 | Ad-gated players: newest stream after unlock (no page refresh) | extension | (this commit) |
+| 4 | Ad-gated players: newest stream after unlock (no page refresh) | extension | 50086d1b9 |
 
 Changelog lines for these live in `changes/fork-hls-fake-image-headers.md`,
 `changes/fork-embed-source-page.md` and `changes/fork-newest-stream.md` (upstream's `changes/`
@@ -209,7 +209,7 @@ The fork:
   player that reloads after ads does not reuse a stale scraped link.
 
 ### Commits
-- (this commit) Prefer newest stream after ad-gated unlock; media list newest first
+- 50086d1b9 Prefer newest stream after ad-gated unlock; media list newest first
 
 ### Files, functions and fields
 - `extension/background.js`: `STREAM_REPLACE_MS`, `streamOf`, `capMedia`, `mediaList`.
