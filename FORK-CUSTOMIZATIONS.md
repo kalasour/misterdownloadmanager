@@ -6,10 +6,12 @@ fork changes compared with upstream, so the changes can be checked again after e
 update.
 
 - Fork point: upstream commit `87cf289f` (0.5.x line).
-- Last upstream release merged: `v0.6.0` (`7968b2fa`, 2026-12-14), on branch `merge-0.6.0`.
-- List the fork's own commits with: `git log --oneline --no-merges v0.6.0..main` (use the
+- Last upstream release tag merged: `v0.6.1`. Upstream `main` since then was also merged
+  through `d891c2226` (merge commit `b6ba55307`, 2026-12-29). No newer release tag than
+  `v0.6.1` yet.
+- List the fork's own commits with: `git log --oneline --no-merges v0.6.1..main` (use the
   latest merged upstream tag).
-- Show everything the fork changes against that release: `git diff v0.6.0 main --stat`.
+- Show everything the fork changes against that release: `git diff v0.6.1 main --stat`.
 
 Keep this file up to date: when a change to the fork adds, renames or removes something listed
 here, update this file in the same commit.
