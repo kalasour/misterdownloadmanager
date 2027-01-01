@@ -21,6 +21,13 @@ use serde::{Deserialize, Serialize};
 
 pub type WorkerId = u32;
 
+/// `Instant::now()` panics on some iOS Simulator runtimes when `clock_gettime(CLOCK_UPTIME_RAW)`
+/// returns ENOENT/ENOTSUP (Rust 1.98 + Xcode 27 sim). Downloads only need timing for stall
+/// heuristics — never for assign/claim correctness — so tolerate a missing clock.
+fn monotonic_now() -> Option<std::time::Instant> {
+    std::panic::catch_unwind(std::time::Instant::now).ok()
+}
+
 /// Split points are rounded down to this boundary when possible.
 const ALIGN: u64 = 4096;
 
@@ -355,7 +362,10 @@ impl Planner {
 
         // 3. Split the segment that would finish last, unless its connection will be done with
         //    it before a new request could help. A speed not known counts as the usual one.
-        let now = std::time::Instant::now();
+        let Some(now) = monotonic_now() else {
+            // Without a clock, skip split heuristics — free workers just wait for open segments.
+            return None;
+        };
         let usual = self.pace.or_else(|| {
             // Nothing finished yet: the average of the speeds shown so far.
             let shown: Vec<f64> = (self.segs.iter())
@@ -504,19 +514,20 @@ impl Planner {
         let n = len.min(s.unclaimed());
         s.reserved += n;
         if n > 0 {
-            let now = std::time::Instant::now();
-            // Pauses between bytes, not the wait for the first one nor one for the disk.
-            if s.receiving
-                && let Some(listening) = s.listening_since
-            {
-                s.longest_gap = s.longest_gap.max(now - listening);
+            if let Some(now) = monotonic_now() {
+                // Pauses between bytes, not the wait for the first one nor one for the disk.
+                if s.receiving
+                    && let Some(listening) = s.listening_since
+                {
+                    s.longest_gap = s.longest_gap.max(now - listening);
+                }
+                s.since.get_or_insert(now);
+                s.heard_at = Some(now);
+                s.listening_since = Some(now);
+                self.last_claim = Some(now);
             }
-            s.since.get_or_insert(now);
             s.got += n;
-            s.heard_at = Some(now);
-            s.listening_since = Some(now);
             s.receiving = true;
-            self.last_claim = Some(now);
         }
         Claim::Granted(n)
     }
@@ -527,7 +538,9 @@ impl Planner {
     /// and only one does in each half stall time: behind a line that slows down (a shaper),
     /// many go quiet at once, and 25 of 32 connections used to reconnect together.
     pub fn stalled(&mut self, w: WorkerId) -> bool {
-        let now = std::time::Instant::now();
+        let Some(now) = monotonic_now() else {
+            return false;
+        };
         let Some((heard, limit)) = self
             .segs
             .iter()
@@ -557,7 +570,7 @@ impl Planner {
     /// Nor is it taken over while it waits: a new connection would wait for the same disk.
     pub fn disk_wait(&mut self, w: WorkerId, waiting: bool) {
         if let Some(s) = self.segs.iter_mut().find(|s| s.worker == Some(w)) {
-            s.listening_since = (!waiting).then(std::time::Instant::now);
+            s.listening_since = (!waiting).then(monotonic_now).flatten();
         }
     }
 
@@ -588,7 +601,7 @@ impl Planner {
     /// at the end there is none, and one new request costs little if the line is what dropped.
     pub fn take_stalled(&mut self, w: WorkerId) -> Option<Assignment> {
         self.release(w);
-        let now = std::time::Instant::now();
+        let now = monotonic_now()?;
         let i = (0..self.segs.len())
             .filter(|&i| self.segs[i].unclaimed() > 0 && self.quiet(i, now).is_some())
             .max_by_key(|&i| self.segs[i].unclaimed())?;
@@ -687,12 +700,12 @@ impl Planner {
 
     fn give(&mut self, i: usize, w: WorkerId, preempted: Option<WorkerId>) -> Assignment {
         let s = &mut self.segs[i];
-        let now = std::time::Instant::now();
+        let now = monotonic_now();
         s.worker = Some(w);
         s.receiving = false;
-        s.given_at = Some(now);
-        s.heard_at = Some(now);
-        s.listening_since = Some(now);
+        s.given_at = now;
+        s.heard_at = now;
+        s.listening_since = now;
         s.longest_gap = std::time::Duration::ZERO;
         s.since = None;
         s.got = 0;
@@ -737,7 +750,7 @@ fn cuts(from: u64, end: u64, k: u64) -> Vec<u64> {
 }
 
 fn fresh(start: u64, end: u64, worker: Option<WorkerId>) -> Segment {
-    let given_at = worker.map(|_| std::time::Instant::now());
+    let given_at = worker.and_then(|_| monotonic_now());
     Segment {
         start,
         cursor: start,
