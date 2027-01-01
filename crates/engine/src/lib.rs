@@ -21,6 +21,10 @@ pub mod limiter;
 pub mod mirrors;
 pub mod naming;
 pub mod net;
+#[cfg(feature = "pac")]
+pub mod pac;
+#[cfg(not(feature = "pac"))]
+#[path = "pac_stub.rs"]
 pub mod pac;
 pub mod planner;
 pub mod ram;
