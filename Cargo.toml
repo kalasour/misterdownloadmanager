@@ -20,7 +20,7 @@ mdm-cnl = { path = "crates/cnl" }
 mdm-crash = { path = "crates/crash", default-features = false }
 mdm-debrid = { path = "crates/debrid" }
 # Without its browser-like connection unless asked (the app asks: its `browser-connection`).
-mdm-engine = { path = "crates/engine", default-features = false }
+mdm-engine = { path = "crates/engine", default-features = false, features = ["pac"] }
 mdm-extract = { path = "crates/extract" }
 mdm-geo = { path = "crates/geo" }
 mdm-ipc = { path = "crates/ipc" }
